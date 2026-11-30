@@ -12,6 +12,8 @@ mod day;
 mod day_ops;
 mod day_view;
 mod dial;
+mod drive;
+mod drive_settings;
 mod form;
 mod icons;
 mod board;
@@ -92,6 +94,8 @@ struct App {
     bar: Bar,
     settings: Option<SettingsWindow>,
     settings_navigation: settings::Navigation,
+    /// The sync page while the settings are open (the sign-in being typed, a question waiting for its second Enter).
+    drive_ui: drive_settings::Ui,
     preferences_path: Option<PathBuf>,
     journal_language: texts::Language,
     restore_launcher: bool,
@@ -564,6 +568,9 @@ impl App {
         }
         self.state.preferences = next;
         self.state.language = next.effective_language(self.journal_language);
+        if matches!(key, PreferenceKey::SyncMoment | PreferenceKey::SyncMinutes) {
+            if let Some(drive) = drive::get() { drive.set_prefs(next.sync_moment, next.sync_minutes); }
+        }
         // Weeks shown again: the day column gets back the room for them (the width chosen is kept for when they go).
         if key == PreferenceKey::WeekNumbers {
             let chosen = next.calendar_label_width.map_or(self.bar.global::<Theme>().get_cal_label_width(), f32::from);
@@ -575,6 +582,32 @@ impl App {
             self.draw_settings_rows(window);
         }
         String::new()
+    }
+
+    /// Enter on a row of the sync page.
+    fn drive_action(&mut self, id: &str) -> String {
+        let Some(drive) = drive::get() else { return String::new() };
+        let error = drive_settings::act(drive, &mut self.drive_ui, id, self.state.language);
+        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+        error
+    }
+
+    /// Text typed into a field of the sync page.
+    fn drive_submit(&mut self, id: &str, text: &str) -> String {
+        let Some(drive) = drive::get() else { return String::new() };
+        let error = drive_settings::submit(drive, &mut self.drive_ui, id, text, self.state.language);
+        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+        error
+    }
+
+    /// The sync's status changed (on its thread). `arrived`: the journal took changes from elsewhere.
+    fn drive_changed(&mut self, arrived: bool) {
+        if arrived && self.state.refresh() && self.bar.window().is_visible() { self.draw(); }
+        if let Some(notice) = drive::get().and_then(drive::Drive::take_notice) {
+            self.notice = Some(texts::sync::message(&notice, self.state.language));
+            if self.bar.window().is_visible() { self.draw(); }
+        }
+        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
     }
 
     fn show_settings(&mut self) {
@@ -622,6 +655,7 @@ impl App {
         settings.invoke_stop_recording();
         let _ = settings.hide();
         self.settings_navigation = Default::default();
+        self.drive_ui = Default::default();
         // Finish dispatching the close event before destroying its native window.
         slint::Timer::single_shot(Duration::ZERO, move || drop(settings));
         if std::mem::take(&mut self.restore_launcher) {
@@ -653,7 +687,12 @@ impl App {
         window.set_can_go_forward(nav.forward());
         window.set_searching(!location.query.trim().is_empty());
         if window.get_query().as_str() != location.query { window.set_query(location.query.as_str().into()); }
-        let rows = settings::rows(location, &self.state.preferences, &self.bindings, self.state.language);
+        let mut rows = settings::rows(location, &self.state.preferences, &self.bindings, self.state.language);
+        let query = engine::parse::fold(location.query.trim());
+        if location.page == settings::Page::Sync || !query.is_empty() {
+            let status = drive::get().map(drive::Drive::status);
+            rows.extend(drive_settings::rows(status.as_ref(), &self.drive_ui, &self.state.preferences, self.state.language, &query));
+        }
         window.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
         self.draw_period_settings(window, true);
     }
@@ -1387,6 +1426,8 @@ impl App {
         }
         if effect.quit {
             QUITS.with(|quits| quits.set(quits.get() + 1));
+            // A last sync, when an automatic one is chosen (at most twenty seconds).
+            if drive::get().is_some_and(drive::Drive::automatic) { let _ = self.bar.hide(); drive::end(); }
             let _ = slint::quit_event_loop();
         }
     }
@@ -1432,6 +1473,7 @@ fn filter_opening_modifiers(window: &slint::Window, event: &WindowEvent) -> Even
 }
 
 fn present(bar: &Bar) {
+    drive::shown();
     // Defer access to APP: present can itself be called while with_bar borrows it.
     slint::Timer::single_shot(Duration::ZERO, || with_app(|app| {
         app.hide_timer.stop();
@@ -1665,7 +1707,10 @@ thread_local! {
 
 /// Hides the main window and notes when (for going back to the start view after a while).
 fn hide_bar(bar: &Bar) {
-    if bar.window().is_visible() { HIDDEN_AT.with(|at| at.set(Some(std::time::Instant::now()))); }
+    if bar.window().is_visible() {
+        HIDDEN_AT.with(|at| at.set(Some(std::time::Instant::now())));
+        drive::hidden();
+    }
     let _ = bar.hide();
 }
 
@@ -1764,6 +1809,12 @@ fn connect_settings(settings: &SettingsWindow) {
     }));
     settings.on_set_feature(|id, on| APP.with(|app| {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.change_feature(&id, on).into())
+    }));
+    settings.on_run_action(|id| APP.with(|app| {
+        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.drive_action(&id).into())
+    }));
+    settings.on_submit_text(|id, text| APP.with(|app| {
+        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.drive_submit(&id, &text).into())
     }));
 }
 
@@ -2249,6 +2300,14 @@ fn main() {
     });
 
     let show_now = !args.background || active_hotkey.is_none();
+    // The Drive sync: the app's sign-in and key (or a test profile's own), J-TerminaL's state beside its settings.
+    if let (Some(folder), Some(data)) = (drive::secrets::folder(args.data.as_deref()), data.as_ref()) {
+        let config = drive::Config { secrets: drive::secrets::Store::new(folder), vault: opened.as_ref().ok().map(|journal| journal.vault.clone()),
+            state: data.join("j-terminal-drive.json") };
+        drive::start(config, preferences.sync_moment, preferences.sync_minutes, |arrived| {
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| app.drive_changed(arrived)));
+        });
+    }
     let mut state = form::Form::new(opened.ok(), language);
     state.preferences = preferences;
     // The templates (`#Name`) beside J-TerminaL's settings; without a folder they live only while it runs.
@@ -2259,7 +2318,7 @@ fn main() {
     state.metrics = metrics(&bar);
     if let Some(width) = preferences.calendar_label_width { state.metrics.label_w = clamp_label_width(&bar, width as f32, preferences.week_numbers); }
     APP.with(|app| *app.borrow_mut() = Some(App { tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-        bar, settings: None, settings_navigation: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
+        bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
         hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default() }));
     with_app(|app| {
         app.bar.set_notepad_width(app.state.preferences.notepad_width.map_or(0.0, f32::from));
@@ -2413,7 +2472,7 @@ mod tests {
         let mut state = form::Form::at(Some(journal), texts::Language::De, repeat::d("2026-11-18"), 800);
         state.metrics = metrics(&bar);
         APP.with(|slot| *slot.borrow_mut() = Some(App { tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), preferences_path: None,
+            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path: None,
             journal_language: texts::Language::De, restore_launcher: false, state, notice: None, hide_timer: slint::Timer::default(),
             bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default() }));
         let settings_open = || with_app_value(|app| app.settings.as_ref().is_some_and(|settings| settings.window().is_visible()));
@@ -3678,6 +3737,59 @@ mod tests {
         period_window.invoke_period_edit(sleep.id.clone(), "delete".into(), "".into());
         assert_eq!(names(&period_window).len(), 2);
         period_window.invoke_period_edit("rating".into(), "reset".into(), "".into());
+        {
+            // F1 → Synchronisierung, with the sync's files in a test folder (never the app's).
+            let sync_folder = std::env::temp_dir().join(format!("j-terminal-ui-drive-{}", uuid::Uuid::new_v4()));
+            let drive = drive::start(drive::Config { secrets: drive::secrets::Store::new(sync_folder.join("app")), vault: Some(sync_folder.join("vault")),
+                state: sync_folder.join("j-terminal-drive.json") }, drive::schedule::Moment::Manual, 15, |_| {}).unwrap();
+            period_window.invoke_navigate(8);
+            period_window.invoke_begin_session();
+            let ids = || period_window.get_rows().iter().map(|row| row.id.to_string()).collect::<Vec<_>>();
+            assert_eq!(ids()[..3], ["drive:status", "drive:client", "drive:secret"]);
+            // Tab goes to the pages, then to the first row Enter does something with: the client id; Enter opens its field.
+            send_key_combo(&period_window, [K::Tab]);
+            send_key_combo(&period_window, [K::Tab]);
+            send_key_combo(&period_window, [K::Return]);
+            type_text(&period_window, "falsch");
+            send_key_combo(&period_window, [K::Return]);
+            assert!(with_app_value(|app| app.drive_ui.client.is_empty()), "Not a Google client id: the field stays open with the error.");
+            capture_window(period_window.window(), "settings-sync-entry");
+            send_key_combo(&period_window, [K::Escape]);
+            assert!(settings_open(), "Esc closes the field, not the window.");
+            send_key_combo(&period_window, [K::Return]);
+            type_text(&period_window, "123-abc.apps.googleusercontent.com");
+            send_key_combo(&period_window, [K::Return]);
+            assert_eq!(with_app_value(|app| app.drive_ui.client.clone()), "123-abc.apps.googleusercontent.com");
+            assert_eq!(period_window.get_rows().row_data(1).unwrap().value, "123-abc.apps.googleusercontent.com");
+            // The device key, typed with its formatting: kept protected in the test folder.
+            assert!(!with_app_value(|app| app.drive_submit("drive:key", "kein Schlüssel")).is_empty());
+            assert_eq!(with_app_value(|app| app.drive_submit("drive:key", " AQgPFh0kKzI5QEdOVVxjanF4 f4aNlJuiqbC3vsXM09o= ")), "");
+            assert_eq!(drive.secrets.key().unwrap().as_deref(), Some("AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09o="));
+            let stored = || drive.status().key_stored;
+            for _ in 0..200 { if stored() { break; } std::thread::sleep(Duration::from_millis(10)); }
+            assert!(stored());
+            with_app(|app| { let window = app.settings.as_ref().unwrap().clone_strong(); app.draw_settings_rows(&window); });
+            assert!(ids().contains(&"drive:forget-key".to_string()));
+            // Syncing without a connection says what is missing; forgetting the key asks for a second Enter.
+            assert_eq!(with_app_value(|app| app.drive_action("drive:sync")), texts::settings::tr(texts::sync::NOT_READY, texts::Language::De));
+            assert_eq!(with_app_value(|app| app.drive_action("drive:forget-key")), "");
+            let forget = period_window.get_rows().iter().find(|row| row.id == "drive:forget-key").unwrap();
+            assert_eq!(forget.detail, texts::settings::tr(texts::sync::CONFIRM, texts::Language::De));
+            assert!(drive.secrets.key().unwrap().is_some());
+            with_app(|app| { app.drive_action("drive:forget-key"); });
+            assert!(drive.secrets.key().unwrap().is_none());
+            // The moment: a choice, and the minutes only for "Regelmäßig".
+            with_app(|app| { app.change_preference(PreferenceKey::SyncMoment, 1); });
+            let minutes = period_window.get_rows().iter().find(|row| row.id == "drive:minutes").expect("The interval appears.");
+            assert_eq!((minutes.value.as_str(), minutes.maximum), ("15", 1440));
+            with_app(|app| { app.change_preference(PreferenceKey::SyncMinutes, 1440); });
+            assert_eq!(with_app_value(|app| app.state.preferences.sync_minutes), 1440);
+            with_app(|app| { app.change_preference(PreferenceKey::SyncMinutes, 1); });
+            assert_eq!(with_app_value(|app| app.state.preferences.sync_minutes), 1440, "Below two minutes is refused.");
+            capture_window(period_window.window(), "settings-sync");
+            with_app(|app| { app.change_preference(PreferenceKey::SyncMoment, 4); });
+            let _ = std::fs::remove_dir_all(&sync_folder);
+        }
         period_window.window().dispatch_event(WindowEvent::CloseRequested);
         assert!(!settings_open());
 

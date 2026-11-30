@@ -7,6 +7,7 @@ pub mod board;
 pub mod templates;
 pub mod tags;
 pub mod analysis;
+pub mod sync;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language { De, En }

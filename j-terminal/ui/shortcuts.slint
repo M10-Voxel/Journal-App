@@ -65,12 +65,33 @@ export component SettingsWindow inherits Window {
     private property <bool> panel: root.period-page > 0 && !root.searching;
     callback period-edit(string, string, string);
     callback period-add(string);
+    // The sync page: a row done with Enter, and the text typed into a row's field (the error, or "" when taken).
+    callback run-action(string) -> string;
+    callback submit-text(string, string) -> string;
+    // The row whose field is open for typing (-1: none).
+    private property <int> entry-row: -1;
+    private property <bool> entry-secret: root.entry-row >= 0 && root.entry-row < root.rows.length && root.rows[root.entry-row].secret;
+    private property <string> entry-label: root.entry-row >= 0 && root.entry-row < root.rows.length ? root.rows[root.entry-row].action : "";
 
     public function stop-recording() {
         root.recording-id = "";
         root.choice-row = -1;
+        root.entry-row = -1;
         root.error = "";
     }
+    function close-entry() {
+        root.entry-row = -1;
+        entry-input.text = "";
+        search.focus();
+    }
+    function submit-entry() {
+        if root.entry-row < 0 || root.entry-row >= root.rows.length { root.close-entry(); return; }
+        let id = root.rows[root.entry-row].id;
+        let result = root.submit-text(id, entry-input.text);
+        root.error = result;
+        if result == "" { root.close-entry(); }
+    }
+    function amount-max(row: SettingsRow) -> int { return row.maximum > 0 ? row.maximum : 999; }
     function clear-selection() {
         root.stop-recording();
         root.selected = -1;
@@ -130,6 +151,13 @@ export component SettingsWindow inherits Window {
         } else if row.control == RowControl.choice {
             root.choice-index = row.index;
             root.choice-row = index;
+        } else if row.control == RowControl.action {
+            root.error = root.run-action(row.id);
+        } else if row.control == RowControl.text {
+            root.entry-row = index;
+            entry-input.text = "";
+            entry-input.focus();
+            return;
         } else if row.id != "" {
             root.recording-id = row.id;
         }
@@ -164,6 +192,13 @@ export component SettingsWindow inherits Window {
                     if root.error == "" { root.stop-recording(); }
                 }
                 return accept;
+            }
+            // A field open for typing keeps the keys; Enter takes the text, Esc closes it.
+            if root.entry-row >= 0 {
+                if raw.text == Key.Escape { if !raw.repeat { root.close-entry(); } return accept; }
+                if raw.text == Key.Return { if !raw.repeat { root.submit-entry(); } return accept; }
+                if raw.text == Key.Tab || raw.text == Key.Backtab { return accept; }
+                return reject;
             }
             let event = KeyBindings.translate(ShortcutContext.window, raw);
             if event.text == Key.F1 {
@@ -227,11 +262,11 @@ export component SettingsWindow inherits Window {
                 if raw.text == Key.LeftArrow || raw.text == Key.RightArrow {
                     let step = (raw.text == Key.RightArrow ? 1 : -1) * (raw.modifiers.shift ? 10 : 1);
                     root.amount-typed = "";
-                    root.error = root.set-preference(row.preference, clamp(row.index + step, 1, 999));
+                    root.error = root.set-preference(row.preference, clamp(row.index + step, 1, root.amount-max(row)));
                     return accept;
                 }
                 if raw.text >= "0" && raw.text <= "9" && raw.text.character-count == 1 {
-                    let typed = root.amount-typed.character-count >= 3 ? raw.text : root.amount-typed + raw.text;
+                    let typed = root.amount-typed.character-count >= (root.amount-max(row) > 999 ? 4 : 3) ? raw.text : root.amount-typed + raw.text;
                     root.amount-typed = typed;
                     if typed.to-float() >= 1 { root.error = root.set-preference(row.preference, typed.to-float()); }
                     return accept;
@@ -319,7 +354,7 @@ export component SettingsWindow inherits Window {
                     x: Theme.gap + Theme.search-icon-size + Theme.footer-gap; width: parent.width - self.x - Theme.gap;
                     height: parent.height; single-line: true; vertical-alignment: center;
                     text <=> root.query;
-                    read-only: root.recording || root.choice-row >= 0;
+                    read-only: root.recording || root.choice-row >= 0 || root.entry-row >= 0;
                     text-cursor-width: root.area == SettingsFocus.search && (root.keyboard-focus || root.searching) ? Theme.border-width : 0px;
                     selection-background-color: Theme.settings-selection; selection-foreground-color: Theme.settings-text;
                     color: Theme.settings-text; font-size: Theme.settings-row-size; accessible-label: root.labels.search;
@@ -499,6 +534,35 @@ export component SettingsWindow inherits Window {
                         }
                         choice-hit := TouchArea { mouse-cursor: default; clicked => { root.choose(i); } }
                     }
+                }
+            }
+        }
+
+        // The field of a text row (the sync page), below the row like the choices: Enter takes it, Esc closes it.
+        entry-layer := Rectangle {
+            visible: root.entry-row >= 0 && root.entry-row < root.rows.length;
+            TouchArea { clicked => { root.close-entry(); } }
+            Rectangle {
+                width: min(Theme.settings-entry-width, root.width - root.sidebar-width - Theme.settings-padding * 2);
+                height: Theme.settings-entry-height;
+                x: parent.width - self.width - Theme.settings-padding - Theme.settings-row-inset;
+                y: clamp(root.anchor-top + root.anchor-height + self.height < root.height
+                    ? root.anchor-top + root.anchor-height : root.anchor-top - self.height,
+                    Theme.settings-caption-height, root.height - self.height);
+                background: Theme.settings-category-background; border-radius: Theme.settings-card-radius;
+                border-width: Theme.border-width; border-color: Theme.settings-focus-outline;
+                TouchArea { mouse-cursor: text; clicked => { entry-input.focus(); } }
+                if entry-input.text == "": Text {
+                    x: entry-input.x; width: entry-input.width; text: root.entry-label;
+                    color: Theme.settings-placeholder; font-size: Theme.settings-row-size; vertical-alignment: center; overflow: elide;
+                }
+                entry-input := TextInput {
+                    x: Theme.settings-key-inset; width: parent.width - self.x * 2; height: parent.height;
+                    single-line: true; vertical-alignment: center;
+                    input-type: root.entry-secret ? InputType.password : InputType.text;
+                    color: Theme.settings-text; font-size: Theme.settings-row-size;
+                    selection-background-color: Theme.settings-selection; selection-foreground-color: Theme.settings-text;
+                    accessible-label: root.entry-label;
                 }
             }
         }

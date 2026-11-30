@@ -1,6 +1,6 @@
 [package]
 name = "j-terminal"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Schnelles Eintragen und Nachsehen im Journal, nur per Tastatur."
 license = "MIT"
@@ -31,11 +31,13 @@ image = { version = "0.25", default-features = false, features = ["avif", "jpeg"
 avif-decode = { version = "3.0", default-features = false }
 avif-parse = "2.1"
 ureq = "3"
+# Drive sync: AES-GCM and SHA-256 as the app's WebCrypto (already part of the TLS stack through rustls).
+ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 rfd = { version = "0.17", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_Threading","Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading","Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = "1.19"

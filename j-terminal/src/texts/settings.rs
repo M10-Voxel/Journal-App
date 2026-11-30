@@ -27,6 +27,7 @@ impl Page {
             Self::Features => (["Funktionen", "Features"], ["Was das Terminal zeigt. Ausgeschaltetes bleibt gespeichert und kommt beim Einschalten zurück.", "What the terminal shows. What is switched off stays saved and comes back when switched on."], "toggle-right"),
             Self::Activities => (["Aktivitäten", "Activities"], ["Deine tägliche Checkliste, wie in der Journal-App.", "Your daily checklist, as in the Journal app."], "activity"),
             Self::Values => (["Tageswerte", "Day values"], ["Tagesbewertung und eigene Werte wie Stress oder Schlaf.", "The daily rating and values of your own such as stress or sleep."], "gauge"),
+            Self::Sync => (["Synchronisierung", "Sync"], ["Mit Google Drive zwischen deinen Geräten abgleichen, wie in der Journal-App.", "Sync between your devices through Google Drive, as in the Journal app."], "cloud-sync"),
         }
     }
 }

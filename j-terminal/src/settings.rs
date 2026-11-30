@@ -50,6 +50,9 @@ pub struct Preferences {
     /// The switches were changed here: from then on they are J-TerminaL's own. Until then the boards follow the app
     /// (its `board-scopes` file, which tells which views have a board).
     pub features_set: bool,
+    /// F1 → Synchronisierung: when this device syncs with Google Drive by itself, and how often (`interval`).
+    pub sync_moment: crate::drive::schedule::Moment,
+    pub sync_minutes: u32,
 }
 
 impl Default for Preferences {
@@ -58,7 +61,8 @@ impl Default for Preferences {
             language: DisplayLanguage::Journal, keycaps: true, parse_titles: true,
             week_numbers: true, weekends: true, now_line: true, edit_notes: false, calendar_label_width: None,
             notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto,
-            features: crate::features::Features::default(), features_set: false }
+            features: crate::features::Features::default(), features_set: false,
+            sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES }
     }
 }
 
@@ -69,6 +73,7 @@ impl Preferences {
             Ok(data) => {
                 let mut read: Self = serde_json::from_slice(&data)?;
                 read.features = read.features.normalized();
+                read.sync_minutes = read.sync_minutes.clamp(crate::drive::schedule::MIN_MINUTES, crate::drive::schedule::MAX_MINUTES);
                 Ok(read)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -103,6 +108,8 @@ impl Preferences {
             PreferenceKey::Orientation => self.orientation as i32,
             PreferenceKey::ReopenAfter => self.reopen_after as i32,
             PreferenceKey::ReopenUnit => self.reopen_minutes.into(),
+            PreferenceKey::SyncMoment => self.sync_moment.index() as i32,
+            PreferenceKey::SyncMinutes => self.sync_minutes as i32,
         }
     }
 
@@ -114,6 +121,9 @@ impl Preferences {
             K::Language => self.language = *[DisplayLanguage::Journal, DisplayLanguage::German, DisplayLanguage::English].get(index as usize)?,
             K::Orientation => self.orientation = *[Orientation::Auto, Orientation::Horizontal, Orientation::Vertical].get(index as usize)?,
             K::ReopenAfter => self.reopen_after = u32::try_from(index).ok().filter(|n| (1..=999).contains(n))?,
+            K::SyncMoment => self.sync_moment = *crate::drive::schedule::MOMENTS.get(usize::try_from(index).ok()?)?,
+            K::SyncMinutes => self.sync_minutes = u32::try_from(index).ok()
+                .filter(|n| (crate::drive::schedule::MIN_MINUTES..=crate::drive::schedule::MAX_MINUTES).contains(n))?,
             _ if !(0..=1).contains(&index) => return None,
             K::WindowPosition => self.center_window = checked,
             K::ReturnToday => self.return_today = checked,
@@ -144,8 +154,8 @@ pub fn write_json(path: &Path, values: &impl Serialize) -> io::Result<()> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, Activities, Values }
-const PAGES: [Page; 8] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::Activities, Page::Values];
+pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, Activities, Values, Sync }
+const PAGES: [Page; 9] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::Activities, Page::Values, Page::Sync];
 
 impl Page {
     /// The page of the period data it shows (its own panel instead of options).
