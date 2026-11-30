@@ -38,6 +38,8 @@ impl Store {
         for row in rows {let (key,value)=row.map_err(|e|e.to_string())?;settings.insert(key,serde_json::from_str::<Value>(&value).map_err(|e|e.to_string())?);}
         Ok(json!({"schema":12,"tables":tables,"settings":settings}))
     }
+    /// The database's state for the sync memory (`sync_state::Known::database`): equal in every program.
+    pub fn sync_fingerprint(&self) -> Result<String> { Ok(crate::sync_state::database_fingerprint(&self.sync_snapshot()?)) }
     pub fn sync_apply(&mut self,expected:Value,snapshot:Value) -> Result<()> { self.sync_import(expected,snapshot,true) }
     /// With `commit` false it only checks that the snapshot would apply; nothing is written.
     pub fn sync_import(&mut self,expected:Value,snapshot:Value,commit:bool) -> Result<()> {

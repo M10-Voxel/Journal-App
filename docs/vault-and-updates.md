@@ -19,7 +19,7 @@ Der aktive Vault enthält:
 - `journal.sqlite3`: Inhalte und lokale Rückgängig-Historie.
 - `mail.sqlite3`: Mailkonten, lokal geschützte Zugangsdaten und Abruf-/Vorschlagsdaten.
 - `board-images/`: AVIF-Dateien der Karten und Anhänge.
-- `journal.local.json`: beim Wechsel gesicherte vaultbezogene Browserzustände, etwa Timer, Notizauswahl und verschlüsselte Drive-Vergleichsstände.
+- `journal.local.json`: beim Wechsel gesicherte vaultbezogene Browserzustände, etwa Timer und Notizauswahl (Drive-Vergleichsstände früherer Versionen werden beim nächsten Abgleich nach `drive.sync.json` im App-Datenordner übernommen, siehe [Google Drive](google-drive.md)).
 
 SQLite-WAL-/SHM-Dateien können während des Betriebs danebenliegen. Ohne eigene Auswahl ist `%LOCALAPPDATA%/de.journal.local` der bisherige Windows-Speicherort. Die gerätelokale Datei `vault.json` dort merkt sich aktiven und gegebenenfalls angeforderten Vault-Pfad.
 

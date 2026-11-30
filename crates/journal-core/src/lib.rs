@@ -5,6 +5,7 @@ pub mod board;
 pub mod history;
 pub mod storage;
 pub mod sync;
+pub mod sync_state;
 pub mod timers;
 pub mod vault;
 pub mod watch;

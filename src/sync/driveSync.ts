@@ -58,10 +58,28 @@ async function keys(text: string) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return { key: await encryptionKey(bytes), vault: Array.from(hash, value => value.toString(16).padStart(2, '0')).join('') };
 }
-type SyncState = { id: string | null; etag: string | null; fingerprint: string };
-const readState = (vault: string): SyncState | null => { try { return JSON.parse(localStorage.getItem(stateKey(vault)) ?? 'null') as SyncState | null; } catch { return null; } };
-/** What is compared to notice a local change: the database, the mail accounts and the shared preferences. */
-const localPrint = (snapshot: Record<string, Json>) => fingerprint({ db: databaseSnapshot(snapshot), mail: snapshot.mailAccounts, preferences: snapshot.preferences });
+/**
+ * The sync memory: the cloud file's version, the database's fingerprint after the last sync (`drive_fingerprint`,
+ * computed in Rust so that J-TerminaL computes the same), the app's mail accounts and preferences (`extras`; null when
+ * J-TerminaL synced changes to them the app has yet to take over) and the encrypted base. Shared with J-TerminaL
+ * (`drive.sync.json` beside `drive.key`, journal-core `sync_state`), so that a sync by either counts for both; while one
+ * of them syncs, the other waits (`drive_lock`). Earlier versions kept it in localStorage: moved over once.
+ */
+type SyncState = { id: string | null; etag: string | null; database: string; extras: string | null; base: string };
+async function readState(vault: string): Promise<SyncState | null> {
+  const shared = await invoke<SyncState | null>('drive_state_load', { vault });
+  const oldBase = localStorage.getItem(baseKey(vault));
+  const forgetOld = () => { localStorage.removeItem(baseKey(vault)); localStorage.removeItem(stateKey(vault)); };
+  if (shared || oldBase === null) { if (oldBase !== null) forgetOld(); return shared; }
+  let old: { id?: string | null; etag?: string | null } | null = null;
+  try { old = JSON.parse(localStorage.getItem(stateKey(vault)) ?? 'null'); } catch { /* the base alone */ }
+  const moved: SyncState = { id: old?.id ?? null, etag: old?.etag ?? null, database: '', extras: null, base: oldBase };
+  await invoke('drive_state_save', { vault, state: moved });
+  forgetOld();
+  return moved;
+}
+/** What is compared, besides the database, to notice a local change: the mail accounts and the shared preferences. */
+const extrasPrint = (snapshot: Record<string, Json>) => fingerprint({ mail: snapshot.mailAccounts, preferences: snapshot.preferences });
 
 async function localSnapshot(): Promise<Record<string, Json>> {
   await flushPeriodData(); await flushBoardData();
@@ -108,7 +126,7 @@ export function runSync(mode: SyncMode = 'merge', interactive = false): Promise<
         if (!interactive && failures === 3) hooks.notify(t('Automatische Synchronisierung fehlgeschlagen: {0}', message));
       }
       throw reason;
-    } finally { running = null; lastRun = Date.now(); schedule(); }
+    } finally { await invoke('drive_unlock').catch(() => {}); running = null; lastRun = Date.now(); schedule(); }
   })();
   return running;
 }
@@ -118,17 +136,19 @@ async function exchange(mode: SyncMode, interactive: boolean): Promise<'unchange
   if (!text) throw new Error(t('Kein Geräteschlüssel: in den Einstellungen eingeben oder auf diesem Gerät merken.'));
   const { key, vault } = await keys(text);
   await hooks.beforeSync();
+  // Held until runSync ends; J-TerminaL syncing right now makes this "arbeitet bereits" (retried soon).
+  await invoke('drive_lock');
   const local = await localSnapshot();
-  const known = readState(vault), print = localPrint(local);
+  const known = await readState(vault);
   // Nothing new here and the cloud unchanged since: no download, no upload (one request).
-  if (!interactive && mode === 'merge' && known && known.fingerprint === print && known.id) {
+  if (!interactive && mode === 'merge' && known?.id && known.extras === extrasPrint(local) && known.database === await invoke<string>('drive_fingerprint')) {
     const probe = await invoke<{ id: string | null; etag: string | null }>('drive_probe', { vault, id: known.id });
     if (probe.id === known.id && probe.etag && probe.etag === known.etag) return 'unchanged';
   }
   const remote = await invoke<Remote>('drive_read', { vault });
   const cloud = remote.data ? upgradeSnapshot(await decrypt(remote.data, key)) : empty as Record<string, Json>;
   await addImages(local, mode === 'upload' || !remote.data ? null : cloud.images as Record<string, Json>);
-  const previous = localStorage.getItem(baseKey(vault));
+  const previous = known?.base ?? null;
   if (mode === 'download' && !remote.data) throw new Error(t('Kein Cloud-Stand vorhanden.'));
   if (mode === 'merge' && previous && !remote.data) throw new Error(t('Die bisherige Cloud-Datei fehlt. Zum Schutz vor Datenverlust wurde nichts gelöscht.'));
   const base = previous ? upgradeSnapshot(await decrypt(previous, key)) : empty;
@@ -153,7 +173,7 @@ async function finish(job: Pending, value: Json | undefined, mode: SyncMode, int
   const sameDatabase = fingerprint(databaseSnapshot(snapshot)) === fingerprint(databaseSnapshot(local));
   const sameMail = fingerprint(snapshot.mailAccounts ?? {}) === fingerprint(local.mailAccounts ?? {});
   const samePreferences = fingerprint(snapshot.preferences ?? {}) === fingerprint(local.preferences ?? {});
-  await invoke('drive_validate', { expected: databaseSnapshot(local), snapshot: databaseSnapshot(snapshot) });
+  const database = await invoke<string>('drive_validate', { expected: databaseSnapshot(local), snapshot: databaseSnapshot(snapshot) });
   await invoke('mail_drive_validate', { expected: local.mailAccounts, accounts: snapshot.mailAccounts });
   const known = assets(local);
   for (const [id, data] of Object.entries(snapshot.images as Record<string, Json>)) {
@@ -177,8 +197,9 @@ async function finish(job: Pending, value: Json | undefined, mode: SyncMode, int
   }
   const preferencesArrive = mode !== 'upload' && snapshot.preferences && !samePreferences;
   if (preferencesArrive) writeSyncedPreferences(localStorage, snapshot.preferences);
-  localStorage.setItem(baseKey(job.vault), await encrypt({ ...snapshot, images: {} }, job.key));
-  localStorage.setItem(stateKey(job.vault), JSON.stringify({ id: written.id, etag: written.etag, fingerprint: localPrint({ ...snapshot, preferences: mode === 'upload' ? local.preferences : snapshot.preferences ?? local.preferences }) }));
+  const extras = extrasPrint({ mailAccounts: snapshot.mailAccounts, preferences: mode === 'upload' ? local.preferences : snapshot.preferences ?? local.preferences });
+  const state: SyncState = { id: written.id, etag: written.etag, database, extras, base: await encrypt({ ...snapshot, images: {} }, job.key) };
+  await invoke('drive_state_save', { vault: job.vault, state });
   pending = null; setStatus({ conflicts: [] });
   // The windows reload their days from the database's events; settings and layouts are read when the page starts.
   if (interactive ? arrives || preferencesArrive : preferencesArrive) reloadWhenIdle(interactive);
@@ -198,11 +219,12 @@ export async function resolveConflicts(side: 'local' | 'remote') {
   }
   setStatus({ state: 'syncing' });
   try {
+    await invoke('drive_lock');
     const cloud = job.remote.data ? upgradeSnapshot(await decrypt(job.remote.data, job.key)) : null;
     await finish(job, value, 'merge', true, cloud);
     setStatus({ state: 'idle', lastSync: Date.now() });
   } catch (reason) { setStatus({ state: 'error', message: String(reason instanceof Error ? reason.message : reason) }); throw reason; }
-  finally { lastRun = Date.now(); schedule(); }
+  finally { await invoke('drive_unlock').catch(() => {}); lastRun = Date.now(); schedule(); }
 }
 
 function reloadWhenIdle(now: boolean) {

@@ -8,7 +8,8 @@
 | --- | --- |
 | `storage.rs`, `storage/` | Modelle, Schreiben, Lesen, Schema und Migrationen (`Store`) |
 | `history.rs` | Rückgängig-Historie: `install`, `begin`, `step` (siehe [Rückgängig](undo-redo.md)) |
-| `sync.rs` | Drive-Snapshot und das Übernehmen eines Snapshots (`sync_snapshot`, `sync_apply`) |
+| `sync.rs` | Drive-Snapshot und das Übernehmen eines Snapshots (`sync_snapshot`, `sync_apply`, `sync_fingerprint`) |
+| `sync_state.rs` | Was der Drive-Abgleich sich merkt, gemeinsam für App und J-TerminaL (`drive.sync.json` im App-Datenordner, je Journal-Ordner und Tresor), die Sperre `drive.sync.lock` (immer nur ein Programm gleichzeitig) und der Fingerabdruck |
 | `vault.rs` | Wo der Vault liegt: `vault.json` im App-Datenordner (`%LOCALAPPDATA%\de.journal.local`), `active_vault`, `validate` |
 | `watch.rs` | Was andere Programme in dieselbe Datenbank geschrieben haben (`Store::watch`, `Store::external_changes`) |
 | `timers.rs` | Aktivitäts-Timer in der Datenbank: Starten, Pausieren, Stoppen (in den Kalender), gemeinsam für alle Fenster und J-TerminaL |

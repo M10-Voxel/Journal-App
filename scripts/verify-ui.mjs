@@ -137,7 +137,10 @@ const bootstrap = `
       }
       void window.__uiTest.emit('history:restored',null);return true;
     }
-    if (command === 'drive_validate') return null;
+    if (command === 'drive_validate' || command === 'drive_fingerprint') return 'test-database';
+    if (command === 'drive_lock' || command === 'drive_unlock') return null;
+    if (command === 'drive_state_load') return JSON.parse(sessionStorage.getItem('driveState:'+payload.vault)||'null');
+    if (command === 'drive_state_save') {sessionStorage.setItem('driveState:'+payload.vault,JSON.stringify(payload.state));return null;}
     if (command === 'publish_board_scopes') { window.__uiTest.boardScopes=payload.scopes;return; }
     if (command === 'board_list') return JSON.parse(sessionStorage.getItem('boardCards')||'[]');
     if (command === 'board_folders') return JSON.parse(sessionStorage.getItem('boardFolders')||'[]');

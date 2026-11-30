@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::{Mutex, atomic::AtomicBool}, time::Duration};
 use tauri::Manager;
 use crate::{mail::{Account, Secret, oauth, secrets}, storage::Store};
+use journal_core::sync_state;
 #[cfg(test)]
 use journal_core::sync::same_sync_value;
 type Result<T> = std::result::Result<T,String>;
@@ -418,8 +419,36 @@ mod tests {
     }
 }
 
+/// Checks that `snapshot` would apply; returns the database's fingerprint once it does (for the sync memory).
 #[tauri::command]
-pub async fn drive_validate(store:tauri::State<'_,Mutex<Store>>,expected:Value,snapshot:Value)->Result<()>{store.lock().map_err(|e|e.to_string())?.sync_import(expected,snapshot,false)}
+pub async fn drive_validate(store:tauri::State<'_,Mutex<Store>>,expected:Value,snapshot:Value)->Result<String>{
+    let print=sync_state::database_fingerprint(&snapshot);
+    store.lock().map_err(|e|e.to_string())?.sync_import(expected,snapshot,false)?;Ok(print)
+}
+#[tauri::command]
+pub async fn drive_fingerprint(store:tauri::State<'_,Mutex<Store>>)->Result<String>{store.lock().map_err(|e|e.to_string())?.sync_fingerprint()}
+
+// The sync memory shared with J-TerminaL (journal-core `sync_state`): in the app's data folder beside `drive.key`, per
+// journal folder and cloud vault. Only one program syncs at a time; the lock is held from reading to remembering.
+static SYNC_LOCK: Mutex<Option<sync_state::Lock>> = Mutex::new(None);
+fn data_folder(app:&tauri::AppHandle)->Result<PathBuf>{app.path().app_data_dir().map_err(|e|e.to_string())}
+#[tauri::command]
+pub async fn drive_lock(app:tauri::AppHandle)->Result<()>{
+    let mut held=SYNC_LOCK.lock().map_err(|e|e.to_string())?;
+    if held.is_none(){*held=Some(sync_state::lock(&data_folder(&app)?)?);}
+    Ok(())
+}
+#[tauri::command]
+pub fn drive_unlock(){ if let Ok(mut held)=SYNC_LOCK.lock(){*held=None;} }
+#[tauri::command]
+pub async fn drive_state_load(app:tauri::AppHandle,journal:tauri::State<'_,crate::vault::Vault>,vault:String)->Result<Option<sync_state::Known>>{
+    sync_state::read(&data_folder(&app)?,&journal.path,&vault)
+}
+#[tauri::command]
+pub async fn drive_state_save(app:tauri::AppHandle,journal:tauri::State<'_,crate::vault::Vault>,vault:String,state:Option<sync_state::Known>)->Result<()>{
+    if vault.len()!=64||!vault.chars().all(|c|c.is_ascii_hexdigit()){return Err("Ungültiger Tresor".into())}
+    sync_state::write(&data_folder(&app)?,&journal.path,&vault,state)
+}
 #[tauri::command]
 pub async fn drive_restore(app:tauri::AppHandle,store:tauri::State<'_,Mutex<Store>>)->Result<()>{
     use tauri::Emitter;

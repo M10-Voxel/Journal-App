@@ -42,13 +42,22 @@ Desktop-Widgets und ihre Einstellungen werden nie übertragen (siehe [Sync-Forma
 
 Vor dem Abgleich werden ausstehende Änderungen der offenen Fenster gespeichert. Die App vergleicht lokalen Stand, Cloud und den letzten erfolgreichen Vergleichsstand dieses Geräts. Unabhängige Änderungen werden zusammengeführt; widersprüchliche Felder und Löschen gegenüber Bearbeiten verlangen eine Auswahl. Die Schaltflächen übernehmen bei den Konflikten jeweils die lokalen oder die Cloud-Werte, während unabhängige Änderungen kombiniert bleiben.
 
+### Gemeinsam mit J-TerminaL
+
+Was ein Abgleich sich merkt – Cloud-Dateiversion, Fingerabdruck der Datenbank, Fingerabdruck von Mailkonten und geteilten Einstellungen (`extras`) und den verschlüsselten Vergleichsstand –, liegt in `drive.sync.json` im App-Datenordner neben `drive.key` (Datenkern `journal-core`, `sync_state.rs`), getrennt nach Journal-Ordner und Tresor. J-TerminaL liest und schreibt dieselbe Datei. Ein Abgleich in einem der beiden Programme zählt deshalb für beide: Keine Scheinkonflikte zwischen ihnen, und was das eine schon hochgeladen hat, lädt das andere nicht noch einmal hoch (ein Versionsabruf genügt).
+
+- **Einer nach dem anderen:** Während eines Abgleichs hält das Programm `drive.sync.lock` (`drive_lock`/`drive_unlock`). Synchronisiert das andere gerade, meldet der Abgleich „Google Drive arbeitet bereits …“ und wird nach 15 s erneut versucht; das zählt nicht als Fehler.
+- **Mailkonten und Einstellungen:** J-TerminaL kann sie nicht übernehmen. Kommen dafür Änderungen aus der Cloud, lässt J-TerminaL sie in der Cloud stehen, merkt sich den alten Stand im Vergleichsstand und setzt `extras` zurück. Die App gleicht dann beim nächsten automatischen Abgleich vollständig ab und übernimmt sie.
+- **Fingerabdruck:** SHA-256 des kanonischen Datenbank-Snapshots (`drive_fingerprint`; `drive_validate` liefert ihn für den neuen Stand), in Rust berechnet, damit beide Programme denselben Wert erhalten.
+- **Umstellung:** Frühere Versionen hielten den Vergleichsstand im WebView-Speicher (`journal.drive.base.*`, `journal.drive.state.*`). Er wird beim ersten Abgleich in die Datei übernommen und dort gelöscht. Der Vergleichsstand gehört zu Gerät und Journal-Ordner: Nach dem Umzug eines Vaults in einen anderen Ordner beginnt der nächste Abgleich ohne ihn (unterschiedliche Felder sind dann Konflikte; es geht nichts verloren).
+
 Wiederholungsregeln und Planungslisten werden als ganze Werte behandelt. Ganze Zahlen aus JSON/SQLite werden nach ihrem Wert verglichen, damit `1.0` und `1` keinen falschen Änderungskonflikt auslösen. Tatsächliche Änderungen werden weiterhin geschützt.
 
 Übernommene Mailkonten benötigen auf dem Zielgerät unter **E-Mail-Konten → Bearbeiten** eine eigene Anmeldung beziehungsweise ein Passwort. Ihr lokaler Abrufstand und Modellinstallationen werden nicht mitgebracht. Mailtermine mit gespeicherten Beschreibungen sind dagegen normale synchronisierte Kalendereinträge.
 
 ## Verschlüsselung und Versionsschutz
 
-Der Snapshot wird lokal mit AES-GCM und einem neuen zufälligen Nonce pro Upload verschlüsselt. Auch der Vergleichsstand im WebView-Speicher ist verschlüsselt und enthält keine Bilddaten. Google sieht technische Metadaten und Dateigröße. Die Datei liegt im versteckten `appDataFolder` und ist keine gewöhnliche Datei in der Drive-Oberfläche.
+Der Snapshot wird lokal mit AES-GCM und einem neuen zufälligen Nonce pro Upload verschlüsselt. Auch der Vergleichsstand ist verschlüsselt und enthält keine Bilddaten. Google sieht technische Metadaten und Dateigröße. Die Datei liegt im versteckten `appDataFolder` und ist keine gewöhnliche Datei in der Drive-Oberfläche.
 
 Referenzierte Bilder werden bei jedem Abgleich erneut im Paket übertragen. Die Transportgrenze beträgt 250.000.000 Bytes verschlüsselte Daten; JSON/Base64 benötigen zusätzlich Platz. Es gibt keine inkrementelle Bildübertragung.
 

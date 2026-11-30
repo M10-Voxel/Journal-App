@@ -44,6 +44,7 @@ Ziel: weitere Aufbauten, Optiken und Popup-Varianten sollen sich leicht ergänze
 ## J-TerminaL (eigenes Programm)
 Das Schnellfenster wie bei Raycast ist ein eigenes Rust-Programm mit eigenen Releases, im Branch `J-TerminaL` (Plan und Stufen dort in `docs/plan.md` und `docs/roadmap.md`). Es nutzt dieselbe Datenbank über den Datenkern. Hier stehen nur die Teile, die die App betreffen.
 - [x] **Datenkern `crates/journal-core`** (erledigt: Speicher, Schema, Historie, Drive-Snapshot und Vault-Zeiger aus `src-tauri` herausgezogen, Verhalten unverändert. Die App erkennt Schreibvorgänge anderer Programme über `PRAGMA data_version` und die Historie, meldet sie mit den bekannten Ereignissen und übernimmt sie in den offenen Tag. Drive-Sync geprüft: vergleicht ganze Snapshots. CI testet den Kern. Siehe `docs/journal-core.md`).
+- [x] **Drive-Vergleichsstand gemeinsam mit J-TerminaL** (erledigt 30.11.2026: `drive.sync.json` im App-Datenordner statt WebView-Speicher, `journal-core/sync_state.rs`; Sperre, damit immer nur ein Programm synchronisiert; Fingerabdruck in Rust; alter Stand wird übernommen. Siehe `docs/google-drive.md`, „Gemeinsam mit J-TerminaL“. Offen: Abnahme mit echtem Google-Konto).
 - [ ] **`Strg+Leertaste` öffnet J-TerminaL** – Nachricht an das laufende Programm, sonst starten, falls installiert (Stufe 7 von J-TerminaL).
 - [ ] **Pinnwand per Tastatur** – Pfeile, `Enter`/`Esc`, Verschieben, Größe, `N`/`T`/`F`, `Entf`, `/`, `Strg+V`; keine neuen Knöpfe; `ShortcutHelp.tsx` und `docs/bulletin-board.md` (Stufe 6 von J-TerminaL).
 
