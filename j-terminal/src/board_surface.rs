@@ -187,7 +187,7 @@ pub fn connect(bar: &Bar) {
     });
     ui.on_release(|index, op, x, y, w, h| {
         with_app(|a| {
-            let bar = a.bar.clone_strong();
+            let bar = a.page.clone_strong();
             let ui = bar.global::<BoardUi>();
             let Some(tile) = ui.get_tiles().row_data(index as usize) else {
                 return;

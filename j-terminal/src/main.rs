@@ -4,6 +4,7 @@
 mod actions;
 mod analysis;
 mod analysis_ui;
+mod apart;
 mod period_settings;
 mod features;
 mod autostart;
@@ -16,6 +17,9 @@ mod drive;
 mod drive_settings;
 mod form;
 mod icons;
+mod journal_icons;
+mod system;
+mod infobar;
 mod board;
 mod board_ink;
 mod board_ui;
@@ -92,6 +96,12 @@ struct App {
     notepad_media: NotepadMedia,
     notepad_list_query: slint::SharedString,
     bar: Bar,
+    /// Docked: the notepad's, the board's or the analysis' own window while one is open (apart.rs).
+    apart: Option<Bar>,
+    /// Where the pages (notepad, board, analysis) are drawn: the window apart while it is open, else the terminal.
+    page: Bar,
+    /// Where the tag editor shows: the board's window while the board is open, else the terminal.
+    tag_window: Bar,
     settings: Option<SettingsWindow>,
     settings_navigation: settings::Navigation,
     /// The sync page while the settings are open (the sign-in being typed, a question waiting for its second Enter).
@@ -107,6 +117,8 @@ struct App {
     bindings: shortcuts::Bindings,
     hotkeys: Option<GlobalHotKeyManager>,
     active_hotkey: Option<HotKey>,
+    /// The info bar's own global shortcut, registered while the bar is switched on.
+    infobar_hotkey: Option<HotKey>,
     /// What the day view's lines stand for (by the index the window gets), and the planning month's days.
     day_items: Vec<day_view::Item>,
     side_cells: Vec<chrono::NaiveDate>,
@@ -117,6 +129,8 @@ struct App {
     tag_icons: LazyIcons<TagIcon>,
     /// Once a second while a timer runs: its clock moves on.
     tick: slint::Timer,
+    /// The layout of a template's gaps last drawn (`Form::fill_epoch`).
+    fill_epoch: u64,
 }
 
 thread_local! {
@@ -157,7 +171,7 @@ fn choose_notepad_image() {
             let slot = slot.borrow();
             let app = slot.as_ref()?;
             let draft = app.state.notepad().filter(|draft| !draft.loading_image)?;
-            Some((app.bar.clone_strong(), draft.card.id, app.state.language))
+            Some((app.page.clone_strong(), draft.card.id, app.state.language))
         });
         let Some((bar, note_id, language)) = selected else { return; };
         let labels = texts::notepad_texts(language);
@@ -199,6 +213,11 @@ fn open_notepad_link(url: String) {
 
 fn with_app_value<T>(f: impl FnOnce(&mut App) -> T) -> T {
     APP.with(|app| f(app.borrow_mut().as_mut().expect("the app is set up")))
+}
+
+/// As `with_app_value`, but only when the app is set up and free (not inside another of its calls).
+fn try_with_app_value<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
 thread_local! {
@@ -335,47 +354,31 @@ fn picker_row(bar: &Bar, r: &day::SideRow, size: f32) -> SideRow {
     }
 }
 
-fn journal_image(bar: &Bar, name: &str, size: f32, scale: f32) -> slint::Image {
-    let icons = bar.global::<JournalIcons>();
-    match name {
-        "journal-play" => icons.get_play_icon(),
-        "journal-pause" => icons.get_pause_icon(),
-        "journal-stop" => icons.get_stop_icon(),
-        "journal-journal" => icons.get_journal_icon(),
-        "journal-calendar" => icons.get_calendar_icon(),
-        "journal-plan-tomorrow" => icons.get_plan_tomorrow_icon(),
-        "journal-plan-days" => icons.get_plan_days_icon(),
-        "journal-left" => icons.get_left_icon(),
-        "journal-right" => icons.get_right_icon(),
-        "journal-down" => icons.get_down_icon(),
-        "journal-task" => icons.get_task_icon(),
-        "journal-note" => icons.get_note_icon(),
-        "journal-event" => icons.get_event_icon(),
-        "journal-done" => icons.get_done_icon(),
-        "journal-cancel" => icons.get_cancel_icon(),
-        "journal-tomorrow" => icons.get_tomorrow_icon(),
-        "journal-priority" => icons.get_priority_icon(),
-        "journal-priority-event" => icons.get_priority_event_icon(),
-        "journal-priority-note" => icons.get_priority_note_icon(),
-        "journal-migrated" => icons.get_migrated_icon(),
-        "journal-migrated-event" => icons.get_migrated_event_icon(),
-        "journal-scheduled" => icons.get_scheduled_icon(),
-        "journal-scheduled-event" => icons.get_scheduled_event_icon(),
-        "journal-scheduled-multi" => icons.get_scheduled_multi_icon(),
-        "journal-scheduled-multi-event" => icons.get_scheduled_multi_event_icon(),
-        "journal-repeat" => icons.get_repeat_icon(),
-        "journal-clock" => icons.get_clock_icon(),
-        "journal-bell" => icons.get_bell_icon(),
-        "journal-undo" => icons.get_undo_icon(),
-        "journal-jump" => icons.get_jump_icon(),
-        "journal-pencil" => icons.get_pencil_icon(),
-        "journal-icon" => icons.get_icon_icon(),
-        "journal-tag" => icons.get_tag_icon(),
-        "journal-details" => icons.get_details_icon(),
-        "journal-search" => icons.get_search_icon(),
-        "journal-trash" => icons.get_trash_icon(),
-        _ => icon_image(name, size, scale),
-    }
+/// A Journal symbol (`journal-task` …) or a Lucide icon, drawn at its size in physical pixels (sharp at any scale).
+fn journal_image(_bar: &Bar, name: &str, size: f32, scale: f32) -> slint::Image { icon_image(name, size, scale) }
+
+/// The Journal symbols the window's own parts show by themselves, drawn for their sizes at the window's scale (Slint
+/// would stretch the 16-pixel SVGs).
+fn sharpen_bar_icons(bar: &Bar) {
+    let (theme, scale, icons) = (bar.global::<Theme>(), bar.window().scale_factor(), bar.global::<JournalIcons>());
+    icons.set_search_icon(icon_image("journal-search", theme.get_label_icon_size(), scale));
+    icons.set_undo_icon(icon_image("journal-undo", theme.get_dial_undo_icon_size(), scale));
+}
+
+fn sharpen_settings_icons(window: &SettingsWindow) {
+    let (theme, scale, icons) = (window.global::<Theme>(), window.window().scale_factor(), window.global::<JournalIcons>());
+    icons.set_left_icon(icon_image("journal-left", theme.get_settings_chrome_symbol(), scale));
+    icons.set_right_icon(icon_image("journal-right", theme.get_settings_chrome_symbol(), scale));
+    icons.set_undo_icon(icon_image("journal-undo", theme.get_settings_action_icon_size(), scale));
+    icons.set_down_icon(icon_image("journal-down", theme.get_settings_action_icon_size(), scale));
+    icons.set_pencil_icon(icon_image("journal-pencil", theme.get_settings_action_icon_size(), scale));
+    icons.set_search_icon(icon_image("journal-search", theme.get_search_icon_size(), scale));
+}
+
+/// Tells a window's theme its pixel density, so that its icon sizes snap to whole physical pixels (`Theme.crisp`):
+/// the masks drawn here for them are then shown 1:1 and never stretched blurry by a fraction of a pixel.
+fn match_pixels(theme: &Theme, scale: f32) {
+    if theme.get_pixel_scale() != scale { theme.set_pixel_scale(scale); }
 }
 
 fn icon_image(name: &str, size: f32, scale: f32) -> slint::Image {
@@ -513,6 +516,15 @@ impl App {
             Err(_) => return labels.reserved.into(),
         }
 
+        if id == "infobar-toggle" {
+            if self.state.preferences.info_bar.enabled {
+                if let Err(error) = self.register_info_bar(&next) { return error; }
+            }
+            if let Err(error) = next.save() { return format!("{} {error}", labels.persist_error); }
+            self.bindings = next;
+            if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+            return String::new();
+        }
         let new_hotkey = next.system_hotkey();
         let replacing = id == "window-toggle" && self.active_hotkey != Some(new_hotkey);
         if replacing {
@@ -542,6 +554,7 @@ impl App {
 
     /// A switch of F1 → Funktionen (`feature:notebook`, `feature:week`, `feature:week:note` …).
     fn change_feature(&mut self, id: &str, on: bool) -> String {
+        if id.starts_with("infobar:") { return self.change_info_bar(id, on); }
         let mut next = self.state.preferences;
         if !settings::change_feature(&mut next.features, id, on) { return String::new(); }
         next.features_set = true;
@@ -558,6 +571,71 @@ impl App {
         String::new()
     }
 
+    /// A switch of F1 → Info-Leiste: kept, then the shortcut and the edge follow it.
+    fn change_info_bar(&mut self, id: &str, on: bool) -> String {
+        let mut next = self.state.preferences;
+        if !infobar::change(&mut next.info_bar, id, on) { return String::new(); }
+        if let Some(path) = &self.preferences_path {
+            if let Err(error) = settings::write_json(path, &next) {
+                return format!("{} {error}", texts::settings::tr(texts::settings::WRITE_ERROR, self.state.language));
+            }
+        }
+        self.state.preferences = next;
+        let bindings = self.bindings.clone();
+        let registered = if next.info_bar.enabled { self.register_info_bar(&bindings) } else { self.unregister_info_bar(); Ok(()) };
+        self.apply_dock();
+        infobar::update(next.info_bar, self.state.language);
+        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+        registered.err().unwrap_or_default()
+    }
+
+    /// Registers the info bar's shortcut of `bindings` (giving up the one before). The error, said in F1.
+    fn register_info_bar(&mut self, bindings: &shortcuts::Bindings) -> Result<(), String> {
+        let Some(key) = bindings.global("infobar-toggle") else { return Ok(()) };
+        if self.infobar_hotkey == Some(key) { return Ok(()); }
+        if self.hotkeys.is_none() { self.hotkeys = GlobalHotKeyManager::new().ok(); }
+        let labels = texts::shortcut_labels(self.state.language);
+        let Some(manager) = &self.hotkeys else { return Err(labels.system_error.into()) };
+        if manager.register(key).is_err() { return Err(labels.system_error.into()); }
+        if let Some(previous) = self.infobar_hotkey.replace(key) { let _ = manager.unregister(previous); }
+        Ok(())
+    }
+
+    fn unregister_info_bar(&mut self) {
+        if let (Some(manager), Some(previous)) = (&self.hotkeys, self.infobar_hotkey.take()) { let _ = manager.unregister(previous); }
+    }
+
+    /// Hidden for a while: the drawn icons, lane titles, dials and pictures are let go (they are drawn again when the
+    /// window opens), and Windows gets back the memory the process does not touch while waiting.
+    fn release_hidden(&mut self) {
+        if self.bar.window().is_visible() { return; }
+        ICONS.with(|cache| cache.borrow_mut().clear());
+        TITLES.with(|cache| cache.borrow_mut().clear());
+        DIALS.with(|cache| cache.borrow_mut().clear());
+        self.side_icons.clear();
+        self.tag_icons.clear();
+        self.notepad_media.thumbnails.clear();
+        if self.board.is_none() { self.board_images.clear(); }
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::{ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess};
+            K32EmptyWorkingSet(GetCurrentProcess());
+        }
+    }
+
+    /// The terminal docked at the top edge or not (F1 → Terminal-Stil): its look (F1 → Aussehen, only as a window), its
+    /// stretch of the edge, and whether the edge is watched at all (for it or for "Jetzt").
+    fn apply_dock(&self) {
+        let prefs = &self.state.preferences;
+        let docked = prefs.style == settings::TerminalStyle::Docked;
+        DOCKED.with(|cell| cell.set(docked));
+        self.bar.set_docked(docked);
+        self.bar.global::<Theme>().set_look(prefs.effective_look() as i32);
+        if docked || prefs.info_bar.enabled { infobar::measure(prefs.info_bar, self.state.language); }
+        infobar::edge::set_panel(infobar::Panel::Terminal, prefs.dock_slot, if docked { self.bar.get_content_width() } else { 0.0 });
+        infobar::edge::watch(prefs.info_bar.mouse_edge && (docked || prefs.info_bar.enabled));
+    }
+
     fn change_preference(&mut self, key: PreferenceKey, index: i32) -> String {
         let mut next = self.state.preferences;
         if next.change(key, index).is_none() { return String::new(); }
@@ -568,6 +646,30 @@ impl App {
         }
         self.state.preferences = next;
         self.state.language = next.effective_language(self.journal_language);
+        // A panel of the info bar moved: it (and the stretch of the edge that opens it) goes to its new place.
+        if key == PreferenceKey::InfoNowSlot { infobar::update(next.info_bar, self.state.language); }
+        // Docked or not, and where: the window takes its place (when open) and the edge knows it.
+        if matches!(key, PreferenceKey::TerminalStyle | PreferenceKey::DockSlot) {
+            self.apply_dock();
+            if !docked() { self.leave_apart(); }
+            if self.bar.window().is_visible() {
+                let bar = self.bar.clone_strong();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    let centered = with_app_value(|app| app.state.preferences.center_window);
+                    place_and_focus(&bar, centered, 5);
+                    #[cfg(windows)]
+                    round_window(&bar);
+                });
+            }
+        }
+        // Another look: the window's colours at once; glass only for Raycast's (the journal paper is opaque).
+        if key == PreferenceKey::Look {
+            self.apply_dock();
+            #[cfg(windows)]
+            if self.bar.window().is_visible() { configure_launcher_frame(&self.bar); }
+            // The board's pins take the look's colours.
+            if self.board.is_some() { self.draw_board(); }
+        }
         if matches!(key, PreferenceKey::SyncMoment | PreferenceKey::SyncMinutes) {
             if let Some(drive) = drive::get() { drive.set_prefs(next.sync_moment, next.sync_minutes); }
         }
@@ -666,6 +768,7 @@ impl App {
 
     fn draw_settings_labels(&self, window: &SettingsWindow) {
         use texts::settings as copy;
+        match_pixels(&window.global::<Theme>(), window.window().scale_factor());
         let lang = self.state.language;
         let labels = texts::shortcut_labels(lang);
         window.set_labels(SettingsLabels {
@@ -677,6 +780,7 @@ impl App {
         window.set_categories(settings::categories(window, lang));
         window.set_version(env!("CARGO_PKG_VERSION").into());
         window.set_terminal_icon(settings::icon(window, "terminal", window.global::<Theme>().get_search_icon_size()));
+        sharpen_settings_icons(window);
     }
 
     fn draw_settings_rows(&self, window: &SettingsWindow) {
@@ -758,21 +862,26 @@ impl App {
         let plain = theme.get_cal_stroke();
         let color = |rgb: Option<calendar::Rgb>| rgb.map_or(plain, |[r, g, b]| slint::Color::from_rgb_u8(r, g, b));
         let scale = self.bar.window().scale_factor();
+        // First: every icon size below is read already snapped to the window's pixels.
+        match_pixels(&theme, scale);
         let icon_px = theme.get_icon_size();
         let label_px = theme.get_label_icon_size();
+        let type_px = theme.get_type_icon_size();
         self.bar.set_search_icon(control_image(&self.bar, "search", theme.get_search_icon_size(), scale));
         self.bar.set_icon_arrow_back(icon_image("arrow-left", label_px, scale));
-        self.bar.set_icon_flag(icon_image("flag", label_px, scale));
+        self.bar.set_icon_flag(icon_image("journal-priority", label_px, scale));
+        sharpen_bar_icons(&self.bar);
         self.bar.set_icon_chevron_down(icon_image("chevron-down", theme.get_footer_icon_size(), scale));
         self.bar.set_icon_success(icon_image("circle-check", theme.get_footer_icon_size(), scale));
         self.bar.set_icon_error(icon_image("circle-exclamation-point", theme.get_footer_icon_size(), scale));
         let keys = self.bar.global::<KeyIcons>();
-        keys.set_enter(icon_image("corner-down-left", theme.get_keycap_size(), scale));
-        keys.set_shift(icon_image("arrow-big-up", theme.get_keycap_size(), scale));
+        keys.set_enter(icon_image("corner-down-left", theme.get_keycap_icon_size(), scale));
+        keys.set_shift(icon_image("arrow-big-up", theme.get_keycap_icon_size(), scale));
         self.bar.set_orientation(self.state.preferences.orientation as i32);
         self.bar.set_title_text(view.title.clone().into());
         self.bar.set_title_hint(view.title_hint.clone().into());
         self.bar.set_in_header(view.in_header);
+        self.draw_fill(&view);
         self.bar.set_title_error(view.title_error);
         self.bar.set_entry_priority(view.priority);
         self.draw_menu(view.menu.clone(), view.context);
@@ -784,7 +893,7 @@ impl App {
         self.bar.set_rows(std::rc::Rc::new(slint::VecModel::from(view.rows.into_iter().map(|row| FormRow {
             field: row.field as i32, line: row.line as i32, cell: row.cell as i32, multi: row.multi,
             label: row.label.into(), has_label_icon: !row.label_icon.is_empty(), label_icon: control_image(&self.bar, row.label_icon, label_px, scale), value: row.value.into(), hint: row.hint.into(), filled: row.filled, error: row.error,
-            has_color: row.color.is_some(), color: color(row.color), has_icon: !row.icon.is_empty(), icon: journal_image(&self.bar, &row.icon, icon_px, scale),
+            has_color: row.color.is_some(), color: color(row.color), has_icon: !row.icon.is_empty(), icon: journal_image(&self.bar, &row.icon, label_px, scale),
         }).collect::<Vec<_>>())).into());
         self.bar.set_active(view.active as i32);
         self.bar.set_active_line(view.active_line as i32);
@@ -795,11 +904,13 @@ impl App {
         self.bar.set_day_picker_open(self.state.day_picker_open());
         self.bar.set_type_names(strings(view.type_names));
         self.bar.set_type_icons(std::rc::Rc::new(slint::VecModel::from(view.type_icons.iter().map(|name| journal_image(&self.bar, name, label_px, scale)).collect::<Vec<_>>())).into());
+        self.bar.set_type_icon(view.type_icons.get(view.type_selected).map(|name| journal_image(&self.bar, name, type_px, scale)).unwrap_or_default());
         self.bar.set_options(view.options);
         self.bar.set_type_selected(view.type_selected as i32);
         self.bar.set_placeholder(view.placeholder.into());
         // The choices under the active line.
-        let choices = |list: Vec<form::Choice>, window: usize| {
+        // Icons are drawn for the size their panel shows them at: a tag's beside its name, the grid's larger.
+        let choices = |list: Vec<form::Choice>, window: usize, icon_px: f32| {
             // A long list shows a window around the chosen one.
             let at = list.iter().position(|c| c.selected).unwrap_or(0);
             let from = at.saturating_sub(window / 2).min(list.len().saturating_sub(window));
@@ -811,9 +922,9 @@ impl App {
         let (mut label, mut icon) = (String::new(), "");
         let (kind, rows, sentence) = match view.panel {
             form::Panel::None => (0, Vec::new(), Vec::new()),
-            form::Panel::Tags(list) => (1, choices(list, 8), Vec::new()),
-            form::Panel::Icons(list) => (2, choices(list, 56), Vec::new()),
-            form::Panel::Reminders(list) => (3, choices(list, 16), Vec::new()),
+            form::Panel::Tags(list) => (1, choices(list, 8, label_px), Vec::new()),
+            form::Panel::Icons(list) => (2, choices(list, 56, icon_px), Vec::new()),
+            form::Panel::Reminders(list) => (3, choices(list, 16, label_px), Vec::new()),
             form::Panel::Repeat(lines) => (4, Vec::new(), lines.into_iter().map(|line| SentenceLine {
                 label: line.label.into(), has_icon: !line.icon.is_empty(), icon: control_image(&self.bar, line.icon, label_px, scale),
                 parts: std::rc::Rc::new(slint::VecModel::from(line.parts.into_iter().map(|p| SentencePart {
@@ -884,7 +995,9 @@ impl App {
         let first = match context { form::Context::NotesList | form::Context::NotesRead | form::Context::NotesEdit => at.section_note, _ => at.section_entry };
         let mut previous = usize::MAX;
         // Where each line is in the list (a section's line and heading come before its first): the list follows the keys.
-        let (row_h, spacing, heading) = (theme.get_side_row_height(), theme.get_choice_spacing(), theme.get_border_width() + theme.get_section_height());
+        // The docked terminal's card is smaller (as `ActionPopover.small`).
+        let (row_h, section_h) = if docked() { (theme.get_menu_small_row_height(), theme.get_menu_small_section_height()) } else { (theme.get_side_row_height(), theme.get_section_height()) };
+        let (row_h, spacing, heading) = (row_h, theme.get_choice_spacing(), theme.get_border_width() + section_h);
         let mut y = 0.0;
         let rows: Vec<MenuRow> = menu.items.iter().enumerate().map(|(i, item)| {
             let section = if item.section != previous { match item.section { 0 => first, 2 => texts::tags::delete_entry(self.state.language), _ => at.section_general } } else { "" };
@@ -892,7 +1005,7 @@ impl App {
             let extra = if !section.is_empty() && i > 0 { heading } else { 0.0 };
             let top = y + extra;
             y = top + row_h + spacing;
-            let keys = item.id.binding().map(|id| shortcuts::keys(&self.bindings, id, self.state.language)).unwrap_or_else(|| item.id.fixed_keys().to_string());
+            let keys = item.id.binding().map(|id| shortcuts::keys(&self.bindings, id, self.state.language)).unwrap_or_else(|| shortcuts::fixed(item.id.fixed_keys(), self.state.language));
             let icon = journal_image(&self.bar, &item.icon, px, scale);
             MenuRow {
                 top, section: section.into(), has_icon: !item.icon.is_empty(), icon, label: item.label.clone().into(), value: item.value.clone().into(),
@@ -907,6 +1020,28 @@ impl App {
         self.bar.set_menu_open(true);
     }
 
+    /// The gaps of a template's title as fields. The fields keep what is written in them: their rows are only renewed
+    /// when the gaps were laid out anew (a new title, Esc), else changed in place.
+    fn draw_fill(&mut self, view: &form::View) {
+        // The words before each gap (and after the last), the hints and the values.
+        let (mut texts, mut hints, mut values) = (vec![String::new()], Vec::new(), Vec::new());
+        for piece in &view.fill {
+            match piece {
+                templates::Piece::Text(text) => texts.last_mut().unwrap().push_str(text),
+                templates::Piece::Gap { hint, value } => { hints.push(hint.clone()); values.push(value.clone()); texts.push(String::new()); }
+            }
+        }
+        self.bar.set_fill_texts(strings(texts));
+        self.bar.set_fill_hints(strings(hints));
+        self.bar.set_fill_values(strings(values));
+        self.bar.set_fill_active(view.fill_active.map_or(-1, |active| active as i32));
+        // Laid out anew: the fields start from what is kept (they keep what is typed into them otherwise).
+        if self.fill_epoch != view.fill_epoch {
+            self.fill_epoch = view.fill_epoch;
+            self.bar.invoke_reset_gaps();
+        }
+    }
+
     /// The footer: where one is, the main action there and the actions, each with its keys.
     fn draw_footer(&mut self, view: &form::View) {
         use form::Context as C;
@@ -919,6 +1054,7 @@ impl App {
             C::Entry if self.state.editing_entry() => at.edit,
             C::Entry => at.new_entry,
             C::NotesList | C::NotesRead | C::NotesEdit => at.notepad,
+            C::Calendar => texts::calendar::tr(texts::calendar::BROWSE, language),
         };
         let primary = if view.searching {
             view.commands.get(view.command_selected).map(|row| (row.primary_label(language), strings(["↵".to_string()])))
@@ -931,6 +1067,7 @@ impl App {
             C::NotesList => (at.notes_new, keys("notes-new")),
             C::NotesRead => (at.notes_edit, keys("notes-edit")),
             C::NotesEdit => (at.notes_save, keys("notes-save")),
+            C::Calendar => return self.footer_calendar(at, keys("calendar-mode"), keys("day-actions")),
         }) };
         self.bar.set_footer_date(matches!(view.context, C::Day | C::DayLine) && !view.searching);
         self.bar.set_footer_menu_label(at.menu.into());
@@ -941,6 +1078,24 @@ impl App {
         }
         let actions = keys("day-actions");
         self.footer_icons(view, hints, at, actions);
+    }
+
+    /// The footer while going through the calendar: open (an entry) or show (a day), creating there, the actions.
+    fn footer_calendar(&mut self, at: &texts::ActionTexts, create: slint::ModelRc<slint::SharedString>, actions: slint::ModelRc<slint::SharedString>) {
+        use texts::calendar::{tr, CREATE, OPEN, SHOW_DAY};
+        let language = self.state.language;
+        let caps = |keys: slint::ModelRc<slint::SharedString>| if self.state.preferences.keycaps { keys } else { Default::default() };
+        let on_entry = self.state.browsing().is_some_and(|browse| browse.entry.is_some());
+        self.bar.set_footer_date(false);
+        self.bar.set_footer_menu_label(at.menu.into());
+        self.bar.set_footer_label(tr(texts::calendar::BROWSE, language).into());
+        let hints = vec![
+            FooterHint { label: tr(if on_entry { OPEN } else { SHOW_DAY }, language).into(), caps: caps(strings(["↵".to_string()])), action: 0 },
+            FooterHint { label: tr(CREATE, language).into(), caps: caps(create), action: 2 },
+            FooterHint { label: at.actions.into(), caps: caps(actions), action: 1 },
+        ];
+        self.bar.set_footer_hints(std::rc::Rc::new(slint::VecModel::from(hints)).into());
+        self.bar.set_footer_create_icons(Default::default());
     }
 
     /// The actions hint after `hints`, and in the day view the icons that make an event, a task or a note.
@@ -960,28 +1115,31 @@ impl App {
     }
 
     fn draw_notepad(&mut self) {
+        // Docked, the notepad has a window of its own.
+        if self.state.notepad_apart() { self.open_apart(); }
         let labels = texts::notepad_texts(self.state.language);
-        self.bar.set_notepad_heading(labels.heading.into());
+        self.page.set_notepad_heading(labels.heading.into());
         let Some(draft) = self.state.notepad() else {
-            if self.bar.get_notepad_open() {
-                self.bar.set_notepad_open(false);
-                self.bar.set_notepad_title("".into());
-                self.bar.set_notepad_body("".into());
-                self.bar.set_notepad_query("".into());
+            if self.page.get_notepad_open() {
+                self.page.set_notepad_open(false);
+                self.page.set_notepad_title("".into());
+                self.page.set_notepad_body("".into());
+                self.page.set_notepad_query("".into());
                 self.notepad_list_query = Default::default();
-                self.bar.set_notepad_choices(Default::default());
-                self.bar.set_notepad_markdown(Default::default());
+                self.page.set_notepad_choices(Default::default());
+                self.page.set_notepad_markdown(Default::default());
                 self.reset_notepad_media(None);
             }
+            self.release_apart();
             return;
         };
-        let previous_panel = self.bar.get_notepad_panel();
-        if self.bar.get_notepad_open() && previous_panel != draft.panel {
-            if previous_panel == 1 { self.notepad_list_query = self.bar.get_notepad_query(); }
-            self.bar.set_notepad_query(if draft.panel == 1 { self.notepad_list_query.clone() } else { Default::default() });
+        let previous_panel = self.page.get_notepad_panel();
+        if self.page.get_notepad_open() && previous_panel != draft.panel {
+            if previous_panel == 1 { self.notepad_list_query = self.page.get_notepad_query(); }
+            self.page.set_notepad_query(if draft.panel == 1 { self.notepad_list_query.clone() } else { Default::default() });
         }
-        let theme = self.bar.global::<Theme>();
-        let icon = |name| icon_image(name, theme.get_label_icon_size(), self.bar.window().scale_factor());
+        let theme = self.page.global::<Theme>();
+        let icon = |name| icon_image(name, theme.get_label_icon_size(), self.page.window().scale_factor());
         let card_id = draft.card.id;
         let stored = draft.card.original.as_ref();
         let heading = match draft.panel {
@@ -991,7 +1149,7 @@ impl App {
             4 => labels.choose_folder,
             _ => labels.heading,
         };
-        self.bar.set_notepad_editor_heading(heading.into());
+        self.page.set_notepad_editor_heading(heading.into());
         let displayed_day = stored.and_then(|card| chrono::NaiveDate::parse_from_str(notebook::text(card, "created"), "%Y-%m-%d").ok()).unwrap_or(draft.date);
         // A new note goes to the notebook only (no longer onto the day's board): just its day.
         let date = day_view::long_date(displayed_day, self.state.language);
@@ -1000,26 +1158,26 @@ impl App {
             Some(tag) if !draft.editing => format!("{date} · {tag}"),
             _ => date,
         };
-        self.bar.set_notepad_date(date.into());
-        if self.bar.get_notepad_title().as_str() != draft.title() { self.bar.set_notepad_title(draft.title().into()); }
-        if self.bar.get_notepad_body().as_str() != draft.body() { self.bar.set_notepad_body(draft.body().into()); }
-        self.bar.set_notepad_editing(draft.editing);
-        self.bar.set_notepad_can_save(draft.can_save());
-        self.bar.set_notepad_title_label(labels.note_title.into());
-        self.bar.set_notepad_body_label(labels.note_body.into());
-        self.bar.set_notepad_labels(NotepadLabels {
+        self.page.set_notepad_date(date.into());
+        if self.page.get_notepad_title().as_str() != draft.title() { self.page.set_notepad_title(draft.title().into()); }
+        if self.page.get_notepad_body().as_str() != draft.body() { self.page.set_notepad_body(draft.body().into()); }
+        self.page.set_notepad_editing(draft.editing);
+        self.page.set_notepad_can_save(draft.can_save());
+        self.page.set_notepad_title_label(labels.note_title.into());
+        self.page.set_notepad_body_label(labels.note_body.into());
+        self.page.set_notepad_labels(NotepadLabels {
             new_note: labels.new_note.into(), edit_note: labels.edit_note.into(), save_note: labels.save_note.into(),
             back: labels.back.into(), exit: labels.exit.into(), add_link: labels.add_link.into(), untitled: labels.untitled.into(),
         });
-        self.bar.set_notepad_image_label(labels.image.into());
-        self.bar.set_notepad_image_icon(icon("image-plus"));
-        self.bar.set_notepad_link_icon(icon("link"));
-        self.bar.set_notepad_check_icon(icon("check"));
-        self.bar.set_notepad_copy_icon(icon("copy"));
-        self.bar.set_notepad_copy_label(labels.copy_code.into());
-        self.bar.set_notepad_all_notes(labels.all_notes.into());
-        self.bar.set_notepad_day_notes(labels.day_notes.into());
-        self.bar.set_notepad_on_day(draft.notes_on_day);
+        self.page.set_notepad_image_label(labels.image.into());
+        self.page.set_notepad_image_icon(icon("image-plus"));
+        self.page.set_notepad_link_icon(icon("link"));
+        self.page.set_notepad_check_icon(icon("check"));
+        self.page.set_notepad_copy_icon(icon("copy"));
+        self.page.set_notepad_copy_label(labels.copy_code.into());
+        self.page.set_notepad_all_notes(labels.all_notes.into());
+        self.page.set_notepad_day_notes(labels.day_notes.into());
+        self.page.set_notepad_on_day(draft.notes_on_day);
         let mut tools = Vec::new();
         if draft.editing {
             tools.push(NotepadTool {
@@ -1035,7 +1193,7 @@ impl App {
                 label: (if draft.preview { labels.source } else { labels.preview }).into(), active: draft.preview,
             });
         }
-        self.bar.set_notepad_tools(std::rc::Rc::new(slint::VecModel::from(tools)).into());
+        self.page.set_notepad_tools(std::rc::Rc::new(slint::VecModel::from(tools)).into());
         let (placeholder, empty) = match draft.panel {
             1 => (labels.filter_notes, labels.browse_empty),
             2 => (labels.choose_tag, ""),
@@ -1043,23 +1201,24 @@ impl App {
             4 => (labels.choose_folder, ""),
             _ => ("", ""),
         };
-        self.bar.set_notepad_panel_placeholder(placeholder.into());
-        self.bar.set_notepad_panel_empty(empty.into());
-        self.bar.set_notepad_panel(draft.panel);
-        self.bar.set_notepad_preview(draft.preview);
+        self.page.set_notepad_panel_placeholder(placeholder.into());
+        self.page.set_notepad_panel_empty(empty.into());
+        self.page.set_notepad_panel(draft.panel);
+        self.page.set_notepad_preview(draft.preview);
         let markdown: Vec<_> = if draft.preview {
-            markdown_rows(draft.body(), false)
+            // On the light journal paper the coloured words are darkened, as on a board's paper card.
+            markdown_rows(draft.body(), self.page.global::<Theme>().get_look() == settings::Look::Journal as i32)
         } else { Vec::new() };
-        self.bar.set_notepad_markdown(std::rc::Rc::new(slint::VecModel::from(markdown)).into());
+        self.page.set_notepad_markdown(std::rc::Rc::new(slint::VecModel::from(markdown)).into());
         self.refresh_notepad_media(Some(card_id));
-        self.bar.set_notepad_open(true);
+        self.page.set_notepad_open(true);
     }
 
     fn reset_notepad_media(&mut self, draft: Option<uuid::Uuid>) {
         self.notepad_media.draft = draft;
         self.notepad_media.thumbnails.clear();
         self.notepad_media.items.clear();
-        self.bar.set_notepad_images(Default::default());
+        self.page.set_notepad_images(Default::default());
         self.close_notepad_viewer();
     }
 
@@ -1077,7 +1236,7 @@ impl App {
         }).collect();
         self.publish_notepad_media();
         if jobs.is_empty() { return; }
-        let size = (self.bar.global::<Theme>().get_notepad_thumb_height() * self.bar.window().scale_factor() * 3.0).ceil() as u32;
+        let size = (self.page.global::<Theme>().get_notepad_thumb_height() * self.page.window().scale_factor() * 3.0).ceil() as u32;
         std::thread::spawn(move || {
             for (key, source) in jobs {
                 let pixels = note_images::decode(&source, size);
@@ -1097,14 +1256,14 @@ impl App {
             let thumbnail = self.notepad_media.thumbnails.get(&key)?.clone()?;
             Some(NotepadImage { key: key.into(), title: item.title.clone().into(), thumbnail })
         }).collect::<Vec<_>>();
-        self.bar.set_notepad_images(std::rc::Rc::new(slint::VecModel::from(items)).into());
+        self.page.set_notepad_images(std::rc::Rc::new(slint::VecModel::from(items)).into());
         self.draw_notepad_choices();
     }
 
     fn close_notepad_viewer(&mut self) {
         self.notepad_media.viewer_token = self.notepad_media.viewer_token.wrapping_add(1);
-        self.bar.set_notepad_viewer_open(false);
-        self.bar.set_notepad_viewed_image(slint::Image::default());
+        self.page.set_notepad_viewer_open(false);
+        self.page.set_notepad_viewed_image(slint::Image::default());
     }
 
     fn show_notepad_target(&mut self, target: notebook::Target) {
@@ -1114,21 +1273,21 @@ impl App {
         };
         let labels = texts::notepad_texts(self.state.language);
         self.close_notepad_viewer();
-        self.bar.set_notepad_viewed_title(title.into());
-        self.bar.set_notepad_viewer_message(labels.image_loading_preview.into());
-        self.bar.set_notepad_viewer_open(true);
+        self.page.set_notepad_viewed_title(title.into());
+        self.page.set_notepad_viewer_message(labels.image_loading_preview.into());
+        self.page.set_notepad_viewer_open(true);
         let token = self.notepad_media.viewer_token;
-        let window = self.bar.window().size();
+        let window = self.page.window().size();
         let size = window.width.max(window.height).clamp(640, 1800);
         std::thread::spawn(move || {
             let result = note_images::decode(&source, size);
             let _ = slint::invoke_from_event_loop(move || with_app(|app| {
                 if app.notepad_media.viewer_token != token { return; }
                 if let Some(image) = result {
-                    app.bar.set_notepad_viewed_image(note_images::to_slint(&image));
-                    app.bar.set_notepad_viewer_message("".into());
+                    app.page.set_notepad_viewed_image(note_images::to_slint(&image));
+                    app.page.set_notepad_viewer_message("".into());
                 } else {
-                    app.bar.set_notepad_viewer_message(labels.image_unavailable.into());
+                    app.page.set_notepad_viewer_message(labels.image_unavailable.into());
                 }
             }));
         });
@@ -1136,9 +1295,9 @@ impl App {
 
     fn draw_notepad_choices(&mut self) {
         // An action of the list set its input (cleared, or a folder's name to change).
-        if let Some(query) = self.state.take_notes_query() { self.bar.set_notepad_query(query.into()); }
-        let (size, scale) = (self.bar.global::<Theme>().get_label_icon_size(), self.bar.window().scale_factor());
-        let rows: Vec<_> = self.state.notepad_choices(&self.bar.get_notepad_query()).into_iter().map(|row| {
+        if let Some(query) = self.state.take_notes_query() { self.page.set_notepad_query(query.into()); }
+        let (size, scale) = (self.page.global::<Theme>().get_label_icon_size(), self.page.window().scale_factor());
+        let rows: Vec<_> = self.state.notepad_choices(&self.page.get_notepad_query()).into_iter().map(|row| {
             let thumbnail = self.notepad_media.thumbnails.get(&row.key).and_then(Option::as_ref);
             NotepadChoiceRow {
                 key: row.key.into(), title: row.title.into(), detail: row.detail.into(), has_color: row.color.is_some(),
@@ -1149,70 +1308,45 @@ impl App {
             }
         }).collect();
         // Where the chosen line is (as the list lays its lines out), so the list scrolls to it.
-        let theme = self.bar.global::<Theme>();
+        let theme = self.page.global::<Theme>();
         let (line, thumb) = (theme.get_choice_height(), theme.get_notepad_thumb_height());
         let mut top = 0.0;
         for row in &rows {
             let head = if row.group.is_empty() { 0.0 } else { line };
             let height = head + if row.has_image { thumb } else { line };
             if row.selected {
-                self.bar.set_notepad_cursor_top(top);
-                self.bar.set_notepad_cursor_height(height);
-                self.bar.set_notepad_cursor_request(self.bar.get_notepad_cursor_request().wrapping_add(1));
+                self.page.set_notepad_cursor_top(top);
+                self.page.set_notepad_cursor_height(height);
+                self.page.set_notepad_cursor_request(self.page.get_notepad_cursor_request().wrapping_add(1));
                 break;
             }
             top += height;
         }
-        self.bar.set_notepad_choices(std::rc::Rc::new(slint::VecModel::from(rows)).into());
-        self.bar.set_notepad_list_mode(self.state.notes_list_mode());
+        self.page.set_notepad_choices(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+        self.page.set_notepad_list_mode(self.state.notes_list_mode());
         if let Some((placeholder, empty)) = self.state.notes_list_hint() {
-            self.bar.set_notepad_panel_placeholder(placeholder.into());
-            self.bar.set_notepad_panel_empty(empty.into());
+            self.page.set_notepad_panel_placeholder(placeholder.into());
+            self.page.set_notepad_panel_empty(empty.into());
         }
     }
 
     fn draw_calendar(&self, calendar: form::CalendarView) {
         let theme = self.bar.global::<Theme>();
-        let plain = theme.get_cal_stroke();
-        // A tag in the yellow of important entries is turned a little off it, so the two stay apart.
-        let mark = theme.get_cal_priority();
-        let mark = [mark.red(), mark.green(), mark.blue()];
-        let color = |rgb: Option<calendar::Rgb>| rgb.map_or(plain, |rgb| { let [r, g, b] = calendar::apart(rgb, mark); slint::Color::from_rgb_u8(r, g, b) });
-        let (layout, m) = (calendar.layout, calendar.metrics);
         let scale = self.bar.window().scale_factor();
-        let icon_size = theme.get_cal_icon_size();
-        self.bar.set_cal_icon(control_image(&self.bar, "calendar", icon_size, scale));
+        self.bar.set_cal_icon(control_image(&self.bar, "calendar", theme.get_cal_icon_size(), scale));
         self.bar.set_cal_focus(calendar.focus);
-        self.bar.set_cal_time_x(m.time_x());
-        self.bar.set_cal_title(layout.title.into());
-        let prefs = &self.state.preferences;
-        self.bar.set_cal_has_now(prefs.now_line && layout.now.is_some());
-        self.bar.set_cal_has_caret(layout.caret.is_some());
-        if let Some((x, y, w, h)) = layout.caret { self.bar.set_cal_caret_x(x); self.bar.set_cal_caret_y(y); self.bar.set_cal_caret_w(w); self.bar.set_cal_caret_h(h); }
-        if let Some((x, y, h)) = layout.now { self.bar.set_cal_now_x(x); self.bar.set_cal_now_y(y); self.bar.set_cal_now_h(h); }
-        self.bar.set_cal_ticks(std::rc::Rc::new(slint::VecModel::from(layout.ticks.into_iter().map(|tick| CalTick { x: tick.x, label: tick.label.into(), strong: tick.strong }).collect::<Vec<_>>())).into());
-        self.bar.set_cal_bands(std::rc::Rc::new(slint::VecModel::from(layout.bands.into_iter().map(|band| CalBand {
-            y: band.y, h: band.h, kind: match band.kind { calendar::BandKind::Day => 0, calendar::BandKind::Month => 1 },
-            label: band.label.into(), week: if prefs.week_numbers { band.week.into() } else { Default::default() },
-            week_start: band.week_start, tint: band.tint, weekend: prefs.weekends && band.weekend,
-            sunday: prefs.weekends && chrono::Datelike::weekday(&band.date) == chrono::Weekday::Sun, today: band.today, selected: band.selected, cursor: band.cursor, open: band.open,
-        }).collect::<Vec<_>>())).into());
-        self.bar.set_cal_blocks(std::rc::Rc::new(slint::VecModel::from(layout.blocks.into_iter().map(|block| CalBlock {
-            x: block.x, y: block.y, w: block.w, h: block.h, title: block.title.into(), time: block.time.into(), color: color(block.color),
-            fresh: block.fresh, done: block.done, priority: block.priority, cut: block.cut, point: block.point, caption_at_top: block.caption_at_top, marker: block.marker, text: block.text as i32,
-            has_icon: !block.icon.is_empty(), icon: icon_image(&block.icon, icon_size, scale),
-        }).collect::<Vec<_>>())).into());
-        self.bar.set_cal_chips(std::rc::Rc::new(slint::VecModel::from(layout.chips.into_iter().map(|chip| CalChip {
-            x: chip.x, y: chip.y, w: chip.w, h: chip.h, title: chip.title.into(), color: color(chip.color), fresh: chip.fresh, done: chip.done, priority: chip.priority, dot: chip.dot,
-            has_icon: !chip.icon.is_empty(), icon: icon_image(&chip.icon, icon_size, scale),
-        }).collect::<Vec<_>>())).into());
-        let (size, top, scale) = (theme.get_cal_lane_text_size(), theme.get_cal_lane_text_top(), self.bar.window().scale_factor());
-        self.bar.set_cal_lanes(std::rc::Rc::new(slint::VecModel::from(layout.lanes.into_iter().map(|lane| {
-            let icon_space = if lane.icon.is_empty() { 0.0 } else { icon_size + theme.get_calendar_gap() };
-            let (title, w, h) = lane_title(&lane.title, size, lane.h - top * 2.0 - icon_space, scale);
-            CalLane { x: lane.x, y: lane.y, w: lane.w, h: lane.h, color: color(lane.color), fresh: lane.fresh, done: lane.done, priority: lane.priority, title, title_w: w, title_h: h,
-                has_icon: !lane.icon.is_empty(), icon: icon_image(&lane.icon, icon_size, scale) }
-        }).collect::<Vec<_>>())).into());
+        let drawn = calendar_models(&theme, calendar.layout, &calendar.metrics, &self.state.preferences, calendar.picked, scale);
+        self.bar.set_cal_time_x(drawn.time_x);
+        self.bar.set_cal_title(drawn.title.into());
+        self.bar.set_cal_has_now(drawn.now.is_some());
+        if let Some((x, y, h)) = drawn.now { self.bar.set_cal_now_x(x); self.bar.set_cal_now_y(y); self.bar.set_cal_now_h(h); }
+        self.bar.set_cal_has_caret(drawn.caret.is_some());
+        if let Some((x, y, w, h)) = drawn.caret { self.bar.set_cal_caret_x(x); self.bar.set_cal_caret_y(y); self.bar.set_cal_caret_w(w); self.bar.set_cal_caret_h(h); }
+        self.bar.set_cal_ticks(drawn.ticks);
+        self.bar.set_cal_bands(drawn.bands);
+        self.bar.set_cal_blocks(drawn.blocks);
+        self.bar.set_cal_chips(drawn.chips);
+        self.bar.set_cal_lanes(drawn.lanes);
     }
 
     /// The day view under the search bar, and the panel at the left.
@@ -1225,8 +1359,13 @@ impl App {
         self.bar.set_day_relative(day.relative.clone().into());
         self.bar.set_day_is_today(day.is_today);
         self.bar.set_day_title_placeholder(if day.view == features::View::Day { dt.title_placeholder } else { dt.period_title_placeholder }.into());
-        for (name, set) in [("play", Bar::set_icon_play as fn(&Bar, slint::Image)), ("pause", Bar::set_icon_pause), ("square", Bar::set_icon_stop), ("x", Bar::set_icon_close), ("chevron-left", Bar::set_icon_back), ("chevron-right", Bar::set_icon_forward), ("calendar-check", Bar::set_icon_today)] {
+        for (name, set) in [("play", Bar::set_icon_play as fn(&Bar, slint::Image)), ("pause", Bar::set_icon_pause), ("square", Bar::set_icon_stop), ("x", Bar::set_icon_close), ("chevron-left", Bar::set_icon_back), ("chevron-right", Bar::set_icon_forward)] {
             set(&self.bar, control_image(&self.bar, name, tag_icon, scale));
+        }
+        // Shown at the labels' icon size: drawn for it, never stretched from a smaller one.
+        let label_icon = theme.get_label_icon_size();
+        for (name, set) in [("calendar-check", Bar::set_icon_today as fn(&Bar, slint::Image)), ("chevron-left", Bar::set_icon_menu_back), ("chevron-right", Bar::set_icon_menu_forward)] {
+            set(&self.bar, control_image(&self.bar, name, label_icon, scale));
         }
         let color = |rgb: Option<calendar::Rgb>| rgb.map_or(theme.get_accent(), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b));
         self.day_items = day.items();
@@ -1249,6 +1388,9 @@ impl App {
         let track = rgba(theme.get_dial_track());
         let mut entries = Vec::new();
         let mut footer_rows = Vec::new();
+        // Docked, `/Bewertung` and `/Aktivitäten` show only those: their part (the bottom one) takes the whole height.
+        let lifted = docked() && self.state.dock_part != form::DockPart::Entries;
+        self.bar.set_day_footer_only(lifted);
         for row in &day.rows {
             use day_view::RowKind as K;
             let kind = match row.kind { K::Heading => 0, K::Entry => 1, K::Activity => 3, K::Empty => 4, K::Title => 5, K::Timer => 6, K::Dials => 7, K::Note => 8 };
@@ -1273,7 +1415,8 @@ impl App {
             let columns = dial_layout_columns(dial_count);
             let spacing = theme.get_dial_spacing();
             let cell = theme.get_dial_cell_width().min((width - spacing * (columns as f32 - 1.0)) / columns as f32);
-            let dial_size = (theme.get_dial_size() * cell / theme.get_dial_cell_width()).floor();
+            // Whole physical pixels: the drawn ring is shown 1:1, sharp at any scale.
+            let dial_size = (theme.get_dial_size() * cell / theme.get_dial_cell_width() * scale).floor() / scale;
             let dial_row = theme.get_dial_row_height() - (theme.get_dial_size() - dial_size);
             let tall = match row.kind {
                 K::Heading => theme.get_day_heading_height(), K::Title => theme.get_day_title_height(),
@@ -1298,7 +1441,7 @@ impl App {
             }
             let model = DayRow {
                 column, top: y, tall, kind, item: index_of(&row.item), icon: journal_image(&self.bar, row.icon, if kind == 0 { heading_icon } else { symbol }, scale),
-                has_tag_icon: !row.tag_icon.is_empty(), tag_icon: icon_image(&row.tag_icon, tag_icon, scale),
+                has_tag_icon: !row.tag_icon.is_empty(), tag_icon: icon_image(&row.tag_icon, tag_icon, scale), tag_name: row.tag_name.clone().into(),
                 has_color: row.color.is_some(), color: color(row.color), done: row.done, priority: row.priority, trace: row.trace, foreign: row.foreign,
                 selected: row.selected, editing: row.editing, track: row.track, has_timer: row.timer.is_some(),
                 timer_running: row.timer.as_ref().is_some_and(|t| t.running), timer_clock: row.timer.as_ref().map(|t| t.clock.clone()).unwrap_or_default().into(),
@@ -1406,7 +1549,11 @@ impl App {
             Some(form::Pane::Search) => self.bar.invoke_focus_search(),
             Some(form::Pane::Day) => self.bar.invoke_focus_day(),
             Some(form::Pane::Menu) => self.bar.invoke_focus_menu(),
-            Some(form::Pane::Notes) => self.bar.invoke_focus_notepad(),
+            Some(form::Pane::Notes) => {
+                self.page.invoke_focus_notepad();
+                if let Some(apart) = &self.apart { apart.window().with_winit_window(|window| window.focus_window()); }
+            }
+            Some(form::Pane::Calendar) => self.bar.invoke_focus_calendar(),
             // The inputs of the day view and the popover's pickers focus themselves when they appear.
             Some(form::Pane::SideText) => self.bar.invoke_focus_menu(),
             Some(form::Pane::DayEdit) | None => {}
@@ -1430,6 +1577,57 @@ impl App {
             if drive::get().is_some_and(drive::Drive::automatic) { let _ = self.bar.hide(); drive::end(); }
             let _ = slint::quit_event_loop();
         }
+    }
+}
+
+/// A calendar's layout as its window draws it (the launcher's and the info bar's).
+pub struct CalModels {
+    pub title: String,
+    pub time_x: f32,
+    pub now: Option<(f32, f32, f32)>,
+    pub caret: Option<(f32, f32, f32, f32)>,
+    pub ticks: slint::ModelRc<CalTick>,
+    pub bands: slint::ModelRc<CalBand>,
+    pub blocks: slint::ModelRc<CalBlock>,
+    pub chips: slint::ModelRc<CalChip>,
+    pub lanes: slint::ModelRc<CalLane>,
+}
+
+/// The pieces of `layout` for Slint, with the colours, icons and turned lane titles drawn at `scale`; `picked` is ringed.
+pub fn calendar_models(theme: &Theme, layout: calendar::Layout, m: &calendar::Metrics, prefs: &settings::Preferences, picked: Option<usize>, scale: f32) -> CalModels {
+    let plain = theme.get_cal_stroke();
+    // A tag in the yellow of important entries is turned a little off it, so the two stay apart.
+    let mark = theme.get_cal_priority();
+    let mark = [mark.red(), mark.green(), mark.blue()];
+    let color = |rgb: Option<calendar::Rgb>| rgb.map_or(plain, |rgb| { let [r, g, b] = calendar::apart(rgb, mark); slint::Color::from_rgb_u8(r, g, b) });
+    let icon_size = theme.get_cal_icon_size();
+    fn model<T: Clone + 'static>(rows: Vec<T>) -> slint::ModelRc<T> { std::rc::Rc::new(slint::VecModel::from(rows)).into() }
+    let ticks = layout.ticks.into_iter().map(|tick| CalTick { x: tick.x, label: tick.label.into(), strong: tick.strong }).collect::<Vec<_>>();
+    let bands = layout.bands.into_iter().map(|band| CalBand {
+        y: band.y, h: band.h, kind: match band.kind { calendar::BandKind::Day => 0, calendar::BandKind::Month => 1 },
+        label: band.label.into(), week: if prefs.week_numbers { band.week.into() } else { Default::default() },
+        week_start: band.week_start, tint: band.tint, weekend: prefs.weekends && band.weekend,
+        sunday: prefs.weekends && chrono::Datelike::weekday(&band.date) == chrono::Weekday::Sun, today: band.today, selected: band.selected, cursor: band.cursor, open: band.open,
+    }).collect::<Vec<_>>();
+    let blocks = layout.blocks.into_iter().map(|block| CalBlock {
+        x: block.x, y: block.y, w: block.w, h: block.h, title: block.title.into(), time: block.time.into(), color: color(block.color),
+        fresh: block.fresh, done: block.done, priority: block.priority, cut: block.cut, point: block.point, caption_at_top: block.caption_at_top, marker: block.marker, text: block.text as i32,
+        has_icon: !block.icon.is_empty(), icon: icon_image(&block.icon, icon_size, scale), picked: picked == Some(block.item),
+    }).collect::<Vec<_>>();
+    let chips = layout.chips.into_iter().map(|chip| CalChip {
+        x: chip.x, y: chip.y, w: chip.w, h: chip.h, title: chip.title.into(), color: color(chip.color), fresh: chip.fresh, done: chip.done, priority: chip.priority, dot: chip.dot,
+        has_icon: !chip.icon.is_empty(), icon: icon_image(&chip.icon, icon_size, scale), picked: picked == Some(chip.item),
+    }).collect::<Vec<_>>();
+    let (size, top) = (theme.get_cal_lane_text_size(), theme.get_cal_lane_text_top());
+    let lanes = layout.lanes.into_iter().map(|lane| {
+        let icon_space = if lane.icon.is_empty() { 0.0 } else { icon_size + theme.get_calendar_gap() };
+        let (title, w, h) = lane_title(&lane.title, size, lane.h - top * 2.0 - icon_space, scale);
+        CalLane { x: lane.x, y: lane.y, w: lane.w, h: lane.h, color: color(lane.color), fresh: lane.fresh, done: lane.done, priority: lane.priority, title, title_w: w, title_h: h,
+            has_icon: !lane.icon.is_empty(), icon: icon_image(&lane.icon, icon_size, scale), picked: picked == Some(lane.item) }
+    }).collect::<Vec<_>>();
+    CalModels {
+        title: layout.title, time_x: m.time_x(), now: layout.now.filter(|_| prefs.now_line), caret: layout.caret,
+        ticks: model(ticks), bands: model(bands), blocks: model(blocks), chips: model(chips), lanes: model(lanes),
     }
 }
 
@@ -1487,17 +1685,19 @@ fn present(bar: &Bar) {
             app.effect(effect);
             return;
         }
-        if app.board.is_some(){app.tick_board();app.draw_board();board_ui::focus_board(&app.bar);}
+        if let Some(apart) = &app.apart { let _ = apart.show(); }
+        if app.board.is_some(){app.tick_board();app.draw_board();board_ui::focus_board(&app.page);}
         else if app.analysis.open {
             // Back where it was, with what changed meanwhile.
             app.state.refresh();
             app.draw_analysis();
-            let ui = app.bar.global::<AnalysisUi>();
+            let ui = app.page.global::<AnalysisUi>();
             ui.set_focus_request(ui.get_focus_request().wrapping_add(1));
         }
         else{let effect = app.state.resumed();app.effect(effect);}
     }));
     release_opening_modifiers(bar.window());
+    if docked() { bar.window().set_position(slint::PhysicalPosition::new(-32000, -32000)); }
     if let Err(e) = bar.show() { eprintln!("J-TerminaL: Fenster: {e}"); return; }
     let centered = APP.with(|slot| slot.borrow().as_ref().is_some_and(|app| app.state.preferences.center_window));
     place_and_focus(bar, centered, 50);
@@ -1520,15 +1720,147 @@ fn screen_for_monitor(monitor: slint::winit_030::winit::monitor::MonitorHandle) 
     placement::Screen { left: position.x, top: position.y, width: size.width as i32, height: size.height as i32, scale: monitor.scale_factor() }
 }
 
+thread_local! {
+    /// The terminal is docked at the top edge (F1 → Terminal-Stil); kept here for the window's own placing.
+    static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn docked() -> bool { DOCKED.with(|docked| docked.get()) }
+
+/// The left of the docked terminal `width` wide on `screen`: at its place on the edge, beside "Jetzt" when they share it.
+fn dock_left(screen: placement::Screen, width: i32) -> i32 {
+    infobar::edge::left_of(infobar::Panel::Terminal, screen).unwrap_or_else(|| placement::centered_left(screen, width))
+}
+
+thread_local! {
+    /// The docked terminal is coming out of the edge (nothing else moves or shapes it meanwhile), where it stands while
+    /// it waits to be drawn, and the clock of its coming.
+    static DOCK_COMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DOCK_TARGET: std::cell::Cell<Option<(i32, i32, i32)>> = const { std::cell::Cell::new(None) };
+    static DOCK_PENDING: std::cell::Cell<Option<(i32, Duration)>> = const { std::cell::Cell::new(None) };
+    static DOCK_REVEAL: slint::Timer = slint::Timer::default();
+}
+
+/// A native window's handle (0 without one).
+pub fn hwnd_of(native: &slint::winit_030::winit::window::Window) -> isize {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = native.window_handle() { return handle_hwnd(&handle) as isize; }
+    }
+    let _ = native;
+    0
+}
+
+/// Only the top `visible` pixels of a window `width` wide are shown (its bottom corners rounded by `diameter`).
+pub fn show_top(hwnd: isize, width: i32, visible: i32, diameter: i32) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+        if hwnd == 0 { return; }
+        let visible = visible.max(1);
+        let rounded = CreateRoundRectRgn(0, 0, width + 1, visible + 1, diameter, diameter);
+        if rounded.is_null() { return; }
+        let top = CreateRectRgn(0, 0, width, (visible - diameter / 2).max(0));
+        if !top.is_null() { CombineRgn(rounded, rounded, top, RGN_OR); DeleteObject(top); }
+        // Windows owns the region once it is set.
+        if SetWindowRgn(hwnd as _, rounded, 1) == 0 { DeleteObject(rounded); }
+    }
+    let _ = (hwnd, width, visible, diameter);
+}
+
+/// The whole window shown again (Windows rounds it).
+pub fn show_all(hwnd: isize) {
+    #[cfg(windows)]
+    if hwnd != 0 { unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1) }; }
+    let _ = hwnd;
+}
+
+/// A window docked at the top edge comes out of it. It stands in its place all the time, so all it draws is on the
+/// screen and stays (Windows draws a moving window's newly seen parts only late, as empty glass); only its visible part
+/// grows from the top, and `step` moves its content down with it (`eased` from 0 to 1), so each frame is drawn whole.
+/// `overhang`: its top above the screen. The steps come every few milliseconds (with the fine timer of Windows
+/// meanwhile); `done` comes once it is all out.
+pub fn reveal(timer: &slint::Timer, native: &slint::winit_030::winit::window::Window, overhang: i32, duration: Duration,
+    step: impl Fn(f32) + 'static, done: impl Fn() + 'static) {
+    let (hwnd, size) = (hwnd_of(native), native.outer_size());
+    let (width, height) = (size.width as i32, size.height as i32);
+    #[cfg(windows)]
+    unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+    let started = std::time::Instant::now();
+    let finished = std::cell::Cell::new(false);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(4), move || {
+        if finished.get() { return; }
+        let progress = if duration.is_zero() { 1.0 } else { (started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0) };
+        // Ease out: quick at first, settling softly.
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        step(eased);
+        if progress >= 1.0 {
+            finished.set(true);
+            show_all(hwnd);
+            #[cfg(windows)]
+            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+            done();
+        } else {
+            show_top(hwnd, width, overhang + ((height - overhang) as f32 * eased).round() as i32, overhang * 2);
+        }
+    });
+}
+
+/// The docked terminal was drawn (or waited long enough): it comes out now.
+fn start_dock_glide() {
+    let Some((overhang, duration)) = DOCK_PENDING.with(|pending| pending.take()) else { return };
+    with_bar(|bar| {
+        let total = bar.get_content_height();
+        bar.window().with_winit_window(|native| DOCK_REVEAL.with(|timer| reveal(timer, native, overhang, duration,
+            move |eased| with_bar(|bar| bar.set_slide(total * (1.0 - eased))),
+            || {
+                DOCK_REVEAL.with(|timer| timer.stop());
+                DOCK_COMING.with(|coming| coming.set(false));
+            })));
+    });
+}
+
+/// Docked: the terminal takes its place at the top edge with nothing of it seen yet and its content above (it is drawn
+/// there first), and comes out once drawn (see the window's events), or after a while at the latest.
+fn begin_dock_reveal(bar: &Bar) {
+    let Some((x, y, overhang)) = DOCK_TARGET.with(|target| target.take()) else { return };
+    let duration = Duration::from_millis(bar.global::<Theme>().get_infobar_slide().max(0) as u64);
+    DOCK_REVEAL.with(|timer| timer.stop());
+    DOCK_COMING.with(|coming| coming.set(true));
+    bar.set_slide(bar.get_content_height());
+    bar.window().with_winit_window(|native| {
+        show_top(hwnd_of(native), native.outer_size().width as i32, overhang, overhang * 2);
+        native.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
+    });
+    DOCK_PENDING.with(|pending| pending.set(Some((overhang, duration))));
+    slint::Timer::single_shot(DRAWN_AT_MOST, start_dock_glide);
+}
+
+/// After its first drawing, a window waits this long before it comes out (Windows' backdrop settles), and at most
+/// `DRAWN_AT_MOST` when no drawing is reported.
+pub const DRAWN_FIRST: Duration = Duration::from_millis(32);
+pub const DRAWN_AT_MOST: Duration = Duration::from_millis(150);
+
+/// Ctrl and the mouse reached the docked terminal's stretch of the top edge: it opens there.
+pub fn open_docked() {
+    if !docked() { return; }
+    with_bar(|bar| if !bar.window().is_visible() { present(bar); });
+}
+
 fn center_resized_window(bar: &Bar, vertically: bool) {
     if !bar.window().is_visible() { return; }
     bar.window().with_winit_window(|window| {
         let (Some(monitor), Ok(position)) = (window.current_monitor(), window.outer_position()) else { return; };
         let size = window.outer_size();
         if size.width == 0 || size.height == 0 { return; }
-        let area = placement::work_area(screen_for_monitor(monitor));
-        let x = placement::centered_left(area, size.width as i32);
-        let y = if vertically { area.top + (area.height - size.height as i32).max(0) / 2 } else { position.y };
+        let screen = screen_for_monitor(monitor);
+        let area = placement::work_area(screen);
+        if docked() && DOCK_COMING.with(|coming| coming.get()) { return; }
+        let overhang = (f64::from(bar.global::<Theme>().get_infobar_radius()) * screen.scale).round() as i32;
+        let (x, y) = if docked() { (dock_left(screen, size.width as i32), screen.top - overhang) } else {
+            (placement::centered_left(area, size.width as i32), if vertically { area.top + (area.height - size.height as i32).max(0) / 2 } else { position.y })
+        };
         if x != position.x || y != position.y {
             window.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
         }
@@ -1540,7 +1872,19 @@ fn center_resized_window(bar: &Bar, vertically: bool) {
 fn place_and_focus(bar: &Bar, centered: bool, tries: u32) {
     let placed = bar.window().with_winit_window(|window| {
         let screens: Vec<placement::Screen> = window.available_monitors().map(screen_for_monitor).collect();
-        if let Some(screen) = placement::pick(&screens, placement::mouse()).map(placement::work_area) {
+        let monitor = placement::pick(&screens, placement::mouse());
+        // Docked: flush with the top edge of the screen, at its place there, as tall as the screen leaves.
+        if let (Some(monitor), true) = (monitor, docked()) {
+            let area = placement::work_area(monitor);
+            bar.set_screen_width((area.width as f64 / area.scale) as f32);
+            bar.set_screen_height(((area.top + area.height - monitor.top) as f64 / area.scale) as f32);
+            let px = |logical: f32| (f64::from(logical) * monitor.scale).round() as i32;
+            let theme = bar.global::<Theme>();
+            let (width, height, overhang) = (px(bar.get_content_width()), px(bar.get_content_height() + theme.get_infobar_radius()), px(theme.get_infobar_radius()));
+            let _ = height;
+            // Its place; it goes there once its frame is set (below), nothing of it seen yet.
+            DOCK_TARGET.with(|target| target.set(Some((dock_left(monitor, width), monitor.top - overhang, overhang))));
+        } else if let Some(screen) = monitor.map(placement::work_area) {
             bar.set_screen_width((screen.width as f64 / screen.scale) as f32);
             let preferred_height = if centered {
                 bar.set_screen_height((screen.height as f64 / screen.scale) as f32);
@@ -1557,6 +1901,7 @@ fn place_and_focus(bar: &Bar, centered: bool, tries: u32) {
     if placed.is_some() {
         #[cfg(windows)]
         configure_launcher_frame(bar);
+        begin_dock_reveal(bar);
         if bar.global::<BoardUi>().get_opened(){board_ui::focus_board(bar);}else{bar.invoke_focus_line();}
     } else if tries > 0 {
         slint::Timer::single_shot(std::time::Duration::from_millis(5), move || with_bar(|bar| place_and_focus(bar, centered, tries - 1)));
@@ -1584,9 +1929,11 @@ fn configure_launcher_frame(bar: &Bar) {
         UI::{Controls::MARGINS, Shell::SetWindowSubclass, WindowsAndMessaging::*},
     };
 
-    let glass = bar.window().with_winit_window(|window| {
-        let Ok(handle) = window.window_handle() else { return false };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return false };
+    // (glass, frame by DWM): with glass DWM draws the backdrop, the rounding and the outline; the journal look (opaque
+    // paper) lets DWM round the window and draw its outline only.
+    let frame = bar.window().with_winit_window(|window| {
+        let Ok(handle) = window.window_handle() else { return (false, false) };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return (false, false) };
         let hwnd = handle.hwnd.get() as _;
         unsafe {
             SetWindowSubclass(hwnd, Some(launcher_frame), 2, 0);
@@ -1599,7 +1946,13 @@ fn configure_launcher_frame(bar: &Bar) {
         let attribute = |name, value: i32| unsafe {
             DwmSetWindowAttribute(hwnd, name as u32, (&value as *const i32).cast(), size_of::<i32>() as u32) >= 0
         };
-        if transparency_enabled() {
+        let border = bar.global::<Theme>().get_border();
+        let color_ref = i32::from(border.red()) | (i32::from(border.green()) << 8) | (i32::from(border.blue()) << 16);
+        let journal = bar.global::<Theme>().get_look() != settings::Look::Raycast as i32;
+        // Docked, it has no glass: Windows draws the glass over the whole window, also where the coming has not shown it
+        // yet (an empty grey block); the theme's colour is shown only where it is drawn. The journal look is paper,
+        // opaque: glass only for Raycast's look.
+        if transparency_enabled() && !docked() && !journal {
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
             // DWM can keep a solid acrylic fallback across hide/show. Commit
             // the removal before requesting the material again on this HWND.
@@ -1613,17 +1966,24 @@ fn configure_launcher_frame(bar: &Bar) {
                 && attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)
                 && unsafe { DwmExtendFrameIntoClientArea(hwnd, &frame) } >= 0
             {
-                let border = bar.global::<Theme>().get_border();
-                let color_ref = i32::from(border.red()) | (i32::from(border.green()) << 8) | (i32::from(border.blue()) << 16);
                 attribute(DWMWA_BORDER_COLOR, color_ref);
-                return true;
+                return (true, false);
             }
         }
         attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
-        false
+        // The journal look as a window: Windows rounds it smoothly and draws the outline in the theme's colour (a region
+        // of our own leaves square, unsmoothed corners). Without that (Windows 10) the region below does it.
+        if journal && !docked() && unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0 && attribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND) {
+            attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(bar.global::<Theme>().get_look() == settings::Look::JournalNight as i32));
+            attribute(DWMWA_BORDER_COLOR, color_ref);
+            return (false, true);
+        }
+        (false, false)
     });
-    bar.set_glass(glass == Some(true));
+    let (glass, dwm) = frame.unwrap_or((false, false));
+    bar.set_glass(glass);
+    bar.set_dwm_frame(dwm);
     round_window(bar);
 }
 
@@ -1654,9 +2014,21 @@ fn round_window(bar: &Bar) {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Gdi::{DeleteObject, InvalidateRect, SetWindowRgn};
 
-    if bar.get_glass() { return; }
+    if bar.get_glass() || bar.get_dwm_frame() { return; }
     bar.window().with_winit_window(|window| {
         let Ok(handle) = window.window_handle() else { return };
+        // Docked: Windows rounds it (its top corners lie above the screen), without the thin line it draws round rounded
+        // windows and without an outline of our own; while it comes out, its shape is the coming's.
+        if docked() {
+            use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+            let hwnd = handle_hwnd(&handle);
+            let set = |name: i32, value: u32| unsafe { DwmSetWindowAttribute(hwnd, name as u32, (&value as *const u32).cast(), size_of::<u32>() as u32) };
+            set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+            if DOCK_COMING.with(|coming| coming.get()) { return; }
+            unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) };
+            set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
+            return;
+        }
         let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
         let size = window.outer_size();
         if size.width == 0 || size.height == 0 { return; }
@@ -1675,6 +2047,14 @@ fn round_window(bar: &Bar) {
             }
         }
     });
+}
+
+#[cfg(windows)]
+fn handle_hwnd(handle: &slint::winit_030::winit::raw_window_handle::WindowHandle<'_>) -> windows_sys::Win32::Foundation::HWND {
+    match handle.as_raw() {
+        slint::winit_030::winit::raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get() as _,
+        _ => std::ptr::null_mut(),
+    }
 }
 
 #[cfg(windows)]
@@ -1705,13 +2085,25 @@ thread_local! {
     static HIDDEN_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// Hides the main window and notes when (for going back to the start view after a while).
+/// How long the window stays hidden before what it only needs while shown is let go.
+const RELEASE_AFTER: Duration = Duration::from_secs(15);
+
+thread_local! {
+    static RELEASE: slint::Timer = slint::Timer::default();
+}
+
+/// Hides the main window and notes when (for going back to the start view after a while). A while later, what it
+/// only needs while shown is let go.
 fn hide_bar(bar: &Bar) {
     if bar.window().is_visible() {
         HIDDEN_AT.with(|at| at.set(Some(std::time::Instant::now())));
         drive::hidden();
+        RELEASE.with(|timer| timer.start(slint::TimerMode::SingleShot, RELEASE_AFTER, || {
+            let _ = try_with_app_value(App::release_hidden);
+        }));
     }
     let _ = bar.hide();
+    apart::hide();
 }
 
 fn toggle(bar: &Bar) {
@@ -1825,11 +2217,14 @@ fn connect(bar: &Bar) {
     bar.global::<KeyBindings>().on_resolve(route_key);
     bar.on_open_settings(|| with_app(App::show_settings));
     let weak = bar.as_weak();
-    bar.on_dial_preview(move |value, low, high, color| {
+    bar.on_dial_preview(move |value, low, high, color, size| {
         let Some(bar) = weak.upgrade() else { return slint::Image::default(); };
         let theme = bar.global::<Theme>();
         let fraction = (value - low) as f32 / (high - low).max(1) as f32;
-        dial_image(theme.get_dial_size(), theme.get_dial_thickness(), Some(fraction), rgba(theme.get_dial_track()), rgba(color), bar.window().scale_factor())
+        // As the resting dial (draw_day): the shown size, the ring as thin as there, so nothing is squeezed.
+        let size = if size > 0.0 { size } else { theme.get_dial_size() };
+        let thickness = theme.get_dial_thickness() * size / theme.get_dial_size();
+        dial_image(size, thickness, Some(fraction), rgba(theme.get_dial_track()), rgba(color), bar.window().scale_factor())
     });
     bar.on_calendar_resized(|width, height| {
         let resize = move |app: &mut App| {
@@ -1852,15 +2247,25 @@ fn connect(bar: &Bar) {
         app.effect(effect);
     }));
     bar.on_preview_body(|source| mail_preview::body(&source));
+    // An entry of the calendar in its hover card: its title and text, when it is and (small) how far from today.
+    fn calendar_preview(app: &App, index: usize, x: f32, y: f32, entry: &journal_core::storage::Entry) -> EntryPreview {
+        let item = app.state.calendar_item(index);
+        let language = app.state.language;
+        EntryPreview { source: 3, index: index as i32, title: entry.text.trim().into(), description: entry.description.trim().into(), x, y,
+            when: item.map(|item| day_view::preview_when(item, language)).unwrap_or_default().into(),
+            distance: item.map(|item| day_view::preview_distance(item, app.state.today(), language)).unwrap_or_default().into() }
+    }
     bar.on_calendar_hover_preview(|x, y| APP.with(|slot| {
         let slot = slot.borrow();
-        let Some((index, x, y, entry)) = slot.as_ref().and_then(|app| app.state.calendar_hover_entry(x, y)) else { return EntryPreview::default() };
-        EntryPreview { source: 3, index: index as i32, title: entry.text.trim().into(), description: entry.description.trim().into(), x, y }
+        let Some(app) = slot.as_ref() else { return EntryPreview::default() };
+        let Some((index, x, y, entry)) = app.state.calendar_hover_entry(x, y) else { return EntryPreview::default() };
+        calendar_preview(app, index, x, y, entry)
     }));
     bar.on_calendar_keyboard_preview(|step| APP.with(|slot| {
         let slot = slot.borrow();
-        let Some((index, x, y, entry)) = slot.as_ref().and_then(|app| app.state.calendar_keyboard_preview(step.max(0) as usize)) else { return EntryPreview::default() };
-        EntryPreview { source: 3, index: index as i32, title: entry.text.trim().into(), description: entry.description.trim().into(), x, y }
+        let Some(app) = slot.as_ref() else { return EntryPreview::default() };
+        let Some((index, x, y, entry)) = app.state.calendar_keyboard_preview(step.max(0) as usize) else { return EntryPreview::default() };
+        calendar_preview(app, index, x, y, entry)
     }));
     bar.on_day_keyboard_preview(|| APP.with(|slot| {
         use slint::Model;
@@ -1868,7 +2273,7 @@ fn connect(bar: &Bar) {
         let Some(app) = slot.as_ref() else { return EntryPreview::default() };
         let Some(row) = app.bar.get_day_rows().iter().find(|row| row.kind == 1 && row.selected && !row.editing) else { return EntryPreview::default() };
         EntryPreview { source: 2, index: row.item, title: row.label, description: row.description,
-            x: app.bar.get_form_space(), y: app.bar.global::<Theme>().get_line_height() }
+            x: app.bar.get_form_space(), y: app.bar.global::<Theme>().get_line_height(), ..Default::default() }
     }));
     let weak = bar.as_weak();
     bar.on_cal_resize_labels(move |x| {
@@ -1926,6 +2331,13 @@ fn connect(bar: &Bar) {
         let effect = app.state.day_key(key, day::Mods { shift: mods & 1 != 0, ctrl: mods & 2 != 0, alt: mods & 4 != 0 });
         if mods & 8 != 0 { app.effect_repeated(effect); } else { app.effect(effect); }
     }));
+    bar.on_cal_key(|text, mods| with_app(|app| {
+        let Some(key) = day_key(&text) else { return };
+        app.hide_timer.stop();
+        let effect = app.state.browse_key(key, day::Mods { shift: mods & 1 != 0, ctrl: mods & 2 != 0, alt: mods & 4 != 0 });
+        if mods & 8 != 0 { app.effect_repeated(effect); } else { app.effect(effect); }
+    }));
+    bar.on_gap_edited(|gap, text| with_app(|app| { app.state.gap_edited(gap.max(0) as usize, &text); app.draw(); }));
     bar.on_day_edited(|text| with_app(|app| app.state.pane.edited(&text)));
     bar.on_day_click(|item, part| with_app(|app| {
         let Some(item) = app.day_items.get(item.max(0) as usize).cloned().filter(|_| item >= 0) else { return };
@@ -1955,7 +2367,11 @@ fn connect(bar: &Bar) {
     bar.on_footer_create(|kind| with_app(|app| { let effect = app.state.create_in_day(kind.max(0) as usize); app.effect(effect); }));
     bar.on_footer_action(|which| with_app(|app| {
         app.hide_timer.stop();
-        let effect = if which == 1 { app.state.toggle_menu() } else { app.state.footer_primary() };
+        let effect = match which {
+            1 => app.state.toggle_menu(),
+            2 => app.state.key(form::Key::CalendarMode, form::Mods::default()),
+            _ => app.state.footer_primary(),
+        };
         app.effect(effect);
     }));
     bar.on_dial_set(|item, value, clear| with_app(|app| {
@@ -2032,7 +2448,7 @@ fn connect(bar: &Bar) {
         app.close_notepad_viewer();
         let effect = app.state.open_notepad();
         app.effect(effect);
-        app.bar.invoke_focus_notepad();
+        app.page.invoke_focus_notepad();
     }));
     bar.on_notepad_new_note(|| with_app(|app| {
         app.close_notepad_viewer();
@@ -2053,7 +2469,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_list_key(|key| with_app(|app| {
         let out = app.state.notes_list_key(&key);
         if out.close { let effect = app.state.finish_notepad(false); return app.effect(effect); }
-        if let Some(query) = out.query { app.bar.set_notepad_query(query.into()); }
+        if let Some(query) = out.query { app.page.set_notepad_query(query.into()); }
         if let Some(target) = out.target { app.show_notepad_target(target); }
         app.effect(out.effect);
         app.draw_notepad_choices();
@@ -2061,7 +2477,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_list_menu(|key| with_app(|app| { let effect = app.state.notes_list_menu(&key); app.effect(effect); }));
     bar.on_notepad_list_drop(|key, index| with_app(|app| {
         let out = app.state.notes_list_drop(&key, index.max(0) as usize);
-        if let Some(query) = out.query { app.bar.set_notepad_query(query.into()); }
+        if let Some(query) = out.query { app.page.set_notepad_query(query.into()); }
         app.effect(out.effect);
         app.draw_notepad_choices();
     }));
@@ -2077,7 +2493,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_close_viewer(|| with_app(App::close_notepad_viewer));
     bar.on_notepad_scope(|day| with_app(|app| {
         app.state.set_notepad_day_filter(day);
-        app.bar.set_notepad_on_day(day);
+        app.page.set_notepad_on_day(day);
         app.draw_notepad_choices();
     }));
     bar.on_notepad_indent_edit(|text, anchor, cursor, reverse| {
@@ -2090,7 +2506,7 @@ fn connect(bar: &Bar) {
             .unwrap_or_else(|| NotepadIndent { text, anchor: -1, cursor: -1 })
     });
     bar.on_notepad_link(|url| with_app(|app| {
-        if app.state.attach_notepad(notebook::Attachment::link(&url)) { app.bar.set_notepad_query("".into()); }
+        if app.state.attach_notepad(notebook::Attachment::link(&url)) { app.page.set_notepad_query("".into()); }
         app.draw();
     }));
     bar.on_notepad_image(choose_notepad_image);
@@ -2103,9 +2519,9 @@ fn connect(bar: &Bar) {
     });
     bar.on_notepad_edited(|body, text| with_app(|app| {
         app.state.edit_notepad(body, &text);
-        app.bar.set_notepad_can_save(app.state.notepad().is_some_and(|draft| draft.can_save()));
-        app.bar.set_notice(app.notice.clone().unwrap_or_default().into());
-        app.bar.set_notice_is_error(app.notice.is_some());
+        app.page.set_notepad_can_save(app.state.notepad().is_some_and(|draft| draft.can_save()));
+        app.page.set_notice(app.notice.clone().unwrap_or_default().into());
+        app.page.set_notice_is_error(app.notice.is_some());
     }));
     bar.on_notepad_finish(|save| with_app(|app| { let effect = app.state.finish_notepad(save); app.effect(effect); }));
     bar.on_search_edited(|text, cursor| with_app(|app| { app.state.search_at(&text, cursor.max(0) as usize); app.draw(); }));
@@ -2126,7 +2542,8 @@ fn connect(bar: &Bar) {
     }));
     bar.on_escape_fallback(|| with_app(|app| {
         app.hide_timer.stop();
-        if app.analysis.open { app.close_analysis(); return; }
+        // In the terminal's own window only: apart, the analysis has its own Esc.
+        if app.analysis.open && app.apart.is_none() { app.close_analysis(); return; }
         let effect = app.state.escape();
         app.effect(effect);
     }));
@@ -2139,7 +2556,7 @@ fn connect(bar: &Bar) {
         use form::Key;
         let key = match code {
             0 => Key::Tab, 1 => Key::Up, 2 => Key::Down, 3 => Key::Enter, 4 => Key::Escape, 5 => Key::Left, 6 => Key::Right, 7 => Key::PageUp, 8 => Key::PageDown,
-            9 => Key::Home, 10 => Key::Space, 11 => Key::Insert, 12 => Key::Delete, 15 => Key::Focus, 50 => Key::Undo, 51 => Key::Redo, 52 => Key::Quit,
+            9 => Key::Home, 10 => Key::Space, 11 => Key::Insert, 12 => Key::Delete, 15 => Key::Focus, 16 => Key::CalendarMode, 50 => Key::Undo, 51 => Key::Redo, 52 => Key::Quit,
             30 => Key::Priority, 31 => Key::Extra(form::Field::Description), 32 => Key::Extra(form::Field::Reminder), 33 => Key::Extra(form::Field::Icon), 34 => Key::Close,
             digit if (20..=29).contains(&digit) => Key::Digit((digit - 20) as u8), _ => return,
         };
@@ -2183,6 +2600,21 @@ fn main() {
                 let attributes = attributes.with_transparent(false);
                 if CREATING_LAUNCHER.with(|creating| creating.get()) {
                     attributes.with_skip_taskbar(true).with_decorations(false)
+                } else if apart::CREATING.with(|creating| creating.get()) {
+                    // A page's own window (docked style): moved only, without a taskbar entry, rounded by Windows.
+                    use slint::winit_030::winit::platform::windows::CornerPreference;
+                    use slint::winit_030::winit::window::WindowButtons;
+                    attributes.with_skip_taskbar(true).with_decorations(false).with_undecorated_shadow(true)
+                        .with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE)
+                        .with_corner_preference(CornerPreference::Round)
+                        .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
+                } else if infobar::CREATING.with(|creating| creating.get()) {
+                    // The info bar: rounded by Windows, its top corners above the screen (infobar.rs).
+                    use slint::winit_030::winit::platform::windows::CornerPreference;
+                    attributes.with_skip_taskbar(true).with_decorations(false).with_undecorated_shadow(true)
+                        .with_corner_preference(CornerPreference::Round)
+                        .with_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop)
+                        .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
                 } else if reminder::CREATING.with(|creating| creating.get()) {
                     // The reminder cards: above everything, without a taskbar entry and without taking the keyboard.
                     use slint::winit_030::winit::platform::windows::CornerPreference;
@@ -2255,6 +2687,12 @@ fn main() {
     GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
         if event.state != HotKeyState::Pressed { return; }
         let _ = slint::invoke_from_event_loop(move || {
+            let info_bar = APP.with(|slot| slot.borrow().as_ref().and_then(|app| {
+                (app.infobar_hotkey.is_some_and(|key| key.id() == event.id)
+                    && !app.settings.as_ref().is_some_and(|settings| settings.get_recording()))
+                    .then_some((app.state.preferences.info_bar, app.state.language))
+            }));
+            if let Some((prefs, language)) = info_bar { infobar::toggle(prefs, language); return; }
             let bar = APP.with(|slot| slot.borrow().as_ref().and_then(|app| {
                 (app.active_hotkey.is_some_and(|key| key.id() == event.id)
                     && !app.settings.as_ref().is_some_and(|settings| settings.get_recording()))
@@ -2268,6 +2706,8 @@ fn main() {
     // Preserve drafts when the launcher hides on focus loss.
     bar.window().on_winit_window_event(|window, event| {
         if matches!(event, WindowEvent::RedrawRequested) {
+            // Docked and waiting above the screen: drawn now, so it may come down.
+            if DOCK_PENDING.with(|pending| pending.get().is_some()) { slint::Timer::single_shot(DRAWN_FIRST, start_dock_glide); }
             APP.with(|slot| {
                 if let Ok(mut slot) = slot.try_borrow_mut() {
                     if let Some(app) = slot.as_mut() { app.paint_pending_ink(); }
@@ -2289,6 +2729,14 @@ fn main() {
             slint::Timer::single_shot(Duration::ZERO, || with_app(|app| {
                 // A file dialog hands the focus back late: its focus loss arrives after the dialog closed.
                 if PICKING_IMAGE.with(|picking| picking.get()) || app.bar.window().with_winit_window(|w| w.has_focus()) == Some(true) { return; }
+                if app.apart.is_some() {
+                    // The focus may be on its way into the window apart: looked at once it arrived.
+                    slint::Timer::single_shot(Duration::from_millis(60), || with_app(|app| {
+                        if PICKING_IMAGE.with(|picking| picking.get()) || apart::foreground_is_ours() { return; }
+                        hide_bar(&app.bar);
+                    }));
+                    return;
+                }
                 if !app.board.as_ref().is_some_and(|b|b.editor==2) {hide_bar(&app.bar);}
             }));
         }
@@ -2317,17 +2765,24 @@ fn main() {
     });
     state.metrics = metrics(&bar);
     if let Some(width) = preferences.calendar_label_width { state.metrics.label_w = clamp_label_width(&bar, width as f32, preferences.week_numbers); }
-    APP.with(|app| *app.borrow_mut() = Some(App { tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+    let (page, tag_window) = (bar.clone_strong(), bar.clone_strong());
+    APP.with(|app| *app.borrow_mut() = Some(App { apart: None, page, tag_window, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
         bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
-        hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default() }));
+        hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
     with_app(|app| {
         app.bar.set_notepad_width(app.state.preferences.notepad_width.map_or(0.0, f32::from));
         app.bar.set_notepad_wide(app.state.preferences.notepad_wide);
         app.refresh_board_scopes();
         app.draw();
+        // The info bar: its shortcut and the edge, only while it is switched on.
+        let info_bar = app.state.preferences.info_bar;
+        if info_bar.enabled {
+            let bindings = app.bindings.clone();
+            if let Err(error) = app.register_info_bar(&bindings) { eprintln!("J-TerminaL: Info-Leiste: {error}"); }
+        }
+        app.apply_dock();
     });
     with_app(|app| app.tick.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_app(|app| {
-        app.refresh_floating();
         if app.board.as_ref().is_some_and(|b|b.changed.is_some()) || app.bar.window().is_visible() { app.tick_board(); }
         if app.analysis.open && app.bar.window().is_visible() { app.refresh_analysis(); }
         if app.board.is_none() && !app.analysis.open && app.bar.window().is_visible() && !app.bar.get_dragging_dial() && !app.state.entry_shown() && app.state.notepad().is_none() && app.state.timers_running() { app.draw(); }
@@ -2471,10 +2926,10 @@ mod tests {
         connect(&bar);
         let mut state = form::Form::at(Some(journal), texts::Language::De, repeat::d("2026-11-18"), 800);
         state.metrics = metrics(&bar);
-        APP.with(|slot| *slot.borrow_mut() = Some(App { tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+        APP.with(|slot| *slot.borrow_mut() = Some(App { apart: None, page: bar.clone_strong(), tag_window: bar.clone_strong(), tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
             bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path: None,
             journal_language: texts::Language::De, restore_launcher: false, state, notice: None, hide_timer: slint::Timer::default(),
-            bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default() }));
+            bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
         let settings_open = || with_app_value(|app| app.settings.as_ref().is_some_and(|settings| settings.window().is_visible()));
         let settings = || with_app_value(|app| app.settings.as_ref().unwrap().clone_strong());
         let open_footer_menu = || {
@@ -2489,6 +2944,25 @@ mod tests {
         };
         bar.show().unwrap();
         with_app(|app| { let effect = app.state.shown(); app.effect(effect); });
+        bar.invoke_focus_line();
+
+        // A template's gaps: each a field of its own in the title, its hint grey while empty; typing goes into the one
+        // with the keyboard, Tab to the next.
+        with_app(|app| { app.state.templates.put(templates::Template { name: "Treffen".into(), kind: "event".into(),
+            title: "Treffen mit ...[Name] in ...".into(), ..Default::default() }).unwrap(); });
+        type_text(&bar, "#Treffen");
+        send_key_combo(&bar, [K::Return]);
+        assert_eq!((bar.get_fill_active(), bar.get_fill_hints().row_count()), (0, 2));
+        capture(&bar, "template-gaps-empty");
+        type_text(&bar, "Anna");
+        send_key_combo(&bar, [K::Tab]);
+        assert_eq!(bar.get_fill_active(), 1);
+        type_text(&bar, "Aachen");
+        assert_eq!(with_app_value(|app| app.state.title().to_string()), "Treffen mit Anna in Aachen");
+        capture(&bar, "template-gaps");
+        send_key_combo(&bar, [K::Tab]);
+        assert_eq!(bar.get_fill_active(), -1, "After the last gap: on to the next field.");
+        with_app(|app| { let effect = app.state.key(form::Key::Close, form::Mods::default()); app.effect(effect); });
         bar.invoke_focus_line();
 
         // The analysis (/Auswertung) over the whole window: the month around the day shown, then the other periods.
@@ -2750,6 +3224,22 @@ mod tests {
             let reference_size=position(r.x+r.w-4.,r.y+245.-4.);
             press(corner);motion(reference_size);release(reference_size);
             motion(position(3.,3.));capture(&bar,"board-paper-and-thread");
+            // The journal look on the board: sticker pins in the paper's accent, tape over the notes.
+            with_app(|app| { app.change_preference(PreferenceKey::Look, 1); app.draw_board(); });
+            capture(&bar,"journal-board");
+            // A group's name is written right in its label (no card at the bottom); Enter keeps it.
+            let members=board.get_groups().row_data(0).unwrap().members;
+            board.invoke_tool(members.row_data(0).unwrap(),"group-name".into());
+            assert_eq!(board.get_naming_group(),0,"The group's label takes the name.");
+            capture(&bar,"journal-board-naming");
+            type_text(&bar,"Garten");
+            send_key_combo(&bar,[K::Return]);
+            assert_eq!(board.get_naming_group(),-1);
+            assert_eq!(board.get_groups().row_data(0).unwrap().name.as_str(),"Garten");
+            board.invoke_select(board.get_tiles().row_data(0).unwrap().id);
+            with_app(|app| { app.change_preference(PreferenceKey::Look, 2); app.draw_board(); });
+            capture(&bar,"journal-night-board");
+            with_app(|app| { app.change_preference(PreferenceKey::Look, 0); app.draw_board(); });
             send_key_combo(&bar,[K::Return]);capture(&bar,"board-live-markdown");
             {
                 // Vertical (F1 → Ausrichtung) on a wide screen: the note opens above the board, the window keeps the
@@ -3034,6 +3524,25 @@ mod tests {
         assert!(day_labels(&bar).contains(&"Sport".to_string()) && day_labels(&bar).contains(&"Recherche".to_string()), "{:?}", day_labels(&bar));
         assert!(bar.get_day_footer_rows().iter().any(|row| row.kind == 7 && row.dials.iter().any(|dial| dial.label == "Bewertung" && dial.value == "7")));
         assert!(bar.get_day_footer_rows().iter().any(|row| row.kind == 3 && row.label == "Lesen" && row.done && row.detail == "45 Min."));
+        // Docked, `/Bewertung` shows only the rating and the values (their dials drawn) at the top of the left side.
+        {
+            let kinds = |bar: &Bar| bar.get_day_footer_rows().iter().map(|row| row.kind).collect::<Vec<_>>();
+            DOCKED.with(|cell| cell.set(true));
+            bar.set_docked(true);
+            with_app(|app| { app.state.preferences.style = settings::TerminalStyle::Docked; app.state.dock_part = form::DockPart::Values; app.draw(); });
+            assert!(bar.get_day_footer_only());
+            assert!(kinds(&bar).contains(&7) && !kinds(&bar).contains(&3), "{:?}", kinds(&bar));
+            assert!(bar.get_day_rows().iter().all(|row| row.kind != 1), "No entries.");
+            capture(&bar, "docked-values");
+            with_app(|app| { app.state.dock_part = form::DockPart::Activities; app.draw(); });
+            assert!(kinds(&bar).contains(&3) && !kinds(&bar).contains(&7), "{:?}", kinds(&bar));
+            capture(&bar, "docked-activities");
+            with_app(|app| { app.state.preferences.style = settings::TerminalStyle::Window; app.state.dock_part = form::DockPart::Entries; app.draw(); });
+            DOCKED.with(|cell| cell.set(false));
+            bar.set_docked(false);
+            with_app(App::draw);
+            assert!(!bar.get_day_footer_only());
+        }
         capture(&bar, "search");
         type_text(&bar, "Workshop");
         send_key_combo(&bar, [K::F3]);
@@ -3076,6 +3585,19 @@ mod tests {
         capture(&bar, "day-entry-preview");
         hover(theme.get_padding(), theme.get_line_height() / 2.0);
         assert_eq!(bar.get_entry_preview_title(), "");
+        // A tag without an icon: its name in a chip as wide as it needs (a long one ends in "…").
+        {
+            let tagged = |bar: &Bar| bar.get_day_rows().iter().find(|row| row.kind == 1 && row.has_color).unwrap();
+            let original = with_app_value(|app| app.state.journal.as_ref().unwrap().store.tags().unwrap());
+            let mut plain = original.clone();
+            for tag in &mut plain { tag.icon = None; tag.name = format!("{} mit einem sehr langen Namen", tag.name); }
+            with_app(|app| { app.state.journal.as_mut().unwrap().store.save_tags(&plain).unwrap(); app.state.reload(); app.draw(); });
+            let row = tagged(&bar);
+            assert!(!row.has_tag_icon && row.tag_name.ends_with("langen Namen"));
+            capture(&bar, "day-tag-name");
+            with_app(|app| { app.state.journal.as_mut().unwrap().store.save_tags(&original).unwrap(); app.state.reload(); app.draw(); });
+            assert!(tagged(&bar).has_tag_icon);
+        }
         send_key_combo(&bar, [K::DownArrow]);
         for _ in 0..3 {
             if bar.get_day_rows().iter().any(|row| row.kind == 1 && row.selected) { break; }
@@ -3479,6 +4001,7 @@ mod tests {
         let last = bar.get_notepad_choices().row_count() - 1;
         assert!(bar.get_notepad_choices().row_data(last).unwrap().selected);
         capture(&bar, "notebook-long-end");
+        assert_eq!(bar.get_content_height(), theme.get_calendar_height(), "The list of notes keeps the window's height.");
         send_key_combo(&bar, [K::Home]);
         capture(&bar, "notebook-long-home");
         bar.set_screen_height(screen);
@@ -3695,7 +4218,68 @@ mod tests {
         with_app(|app| { app.change_feature("feature:week:entries", true); });
         assert!(with_app_value(|app| app.state.preferences.features.has(features::View::Week, features::Module::Entries) && app.state.preferences.features_set));
         with_app(|app| { app.change_feature("feature:week:entries", false); });
-        period_window.invoke_navigate(6);
+        // F1 → Info-Leiste: off at first, only its switch; on, the shortcut, the edge and each part as a switch.
+        period_window.invoke_navigate(settings::Page::InfoBar as i32);
+        let ids = |window: &SettingsWindow| window.get_rows().iter().map(|row| row.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&period_window), ["infobar:mouse", "infobar:enabled"], "The mouse also opens the docked terminal: its switch is there with the bar off.");
+        // F1 → Allgemein → Aussehen: the journal look on lavender paper, light and at night, in the window's own theme only.
+        let raycast_background = theme.get_background();
+        with_app(|app| { app.change_preference(PreferenceKey::Look, 1); app.draw(); });
+        assert!(theme.get_journal() && theme.get_look() == 1 && theme.get_background() != raycast_background);
+        assert_eq!((theme.get_ui_font().as_str(), theme.get_hand_font().as_str()), ("Nunito", "Mali"));
+        assert_eq!(period_window.global::<Theme>().get_look(), 0, "The settings window keeps its own design.");
+        capture(&bar, "journal");
+        with_app(|app| { let effect = app.state.toggle_menu(); app.effect(effect); });
+        capture(&bar, "journal-menu");
+        with_app(|app| { let effect = app.state.close_menu(); app.effect(effect); });
+        with_app(|app| { app.change_preference(PreferenceKey::Look, 2); app.draw(); });
+        assert!(theme.get_journal() && theme.get_look() == 2);
+        capture(&bar, "journal-night");
+        // F1 → Allgemein → Terminal-Stil: docked at the top edge, the day view shows its entries only; its place is offered.
+        with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 1); });
+        assert!(bar.get_docked() && docked());
+        assert_eq!(theme.get_look(), 0, "Docked, it looks as Raycast.");
+        with_app(|app| app.draw());
+        assert!(bar.get_content_width() <= theme.get_dock_width() && !bar.get_stacked(), "Docked: the smaller variant.");
+        capture(&bar, "docked");
+        with_app(|app| { let effect = app.state.toggle_menu(); app.effect(effect); });
+        capture(&bar, "docked-menu");
+        with_app(|app| { let effect = app.state.close_menu(); app.effect(effect); });
+        assert!(with_app_value(|app| app.state.view().day.rows.iter().all(|row| row.kind != day_view::RowKind::Dials)));
+        let general = with_app_value(|app| settings::rows(&settings::Location::default(), &app.state.preferences, &app.bindings, texts::Language::De));
+        assert!(general.iter().any(|row| row.preference == PreferenceKey::DockSlot) && !general.iter().any(|row| matches!(row.preference, PreferenceKey::WindowPosition | PreferenceKey::Look)));
+        with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 0); });
+        assert!(!bar.get_docked() && !docked());
+        assert_eq!(theme.get_look(), 2, "As a window again: its own look.");
+        with_app(|app| { app.change_preference(PreferenceKey::Look, 0); });
+        assert!(!theme.get_journal() && theme.get_background() == raycast_background);
+        with_app(|app| { app.change_info_bar("infobar:enabled", true); });
+        assert_eq!(ids(&period_window), ["infobar:mouse", "infobar:enabled", "infobar-toggle", "", "infobar:clock", "infobar:date", "infobar:system", "infobar:values"]);
+        // Its place: a choice of left, middle and right.
+        with_app(|app| { app.change_preference(PreferenceKey::InfoNowSlot, 0); });
+        assert_eq!(with_app_value(|app| app.state.preferences.info_bar.now_slot), infobar::Slot::Left);
+        with_app(|app| { app.change_preference(PreferenceKey::InfoNowSlot, 1); });
+        capture_window(period_window.window(), "settings-infobar");
+        for part in ["values", "system", "clock"] { with_app(|app| { app.change_info_bar(&format!("infobar:{part}"), false); }); }
+        assert!(with_app_value(|app| !app.state.preferences.info_bar.clock && app.state.preferences.info_bar.date));
+        with_app(|app| { app.change_info_bar("infobar:date", false); });
+        assert!(with_app_value(|app| app.state.preferences.info_bar.date), "One part stays on.");
+        for part in ["values", "system", "clock"] { with_app(|app| { app.change_info_bar(&format!("infobar:{part}"), true); }); }
+        // Its shortcut opens "Jetzt" as a window of its own, made anew each time and dropped when closed.
+        let (prefs, language) = with_app_value(|app| (app.state.preferences.info_bar, app.state.language));
+        infobar::toggle(prefs, language);
+        let window = infobar::window().unwrap();
+        assert!(window.get_full_width() >= window.global::<Theme>().get_infobar_min_width());
+        capture_window(window.window(), "infobar-now");
+        drop(window);
+        infobar::toggle(prefs, language);
+        assert!(!infobar::is_open());
+        infobar::open(prefs, language, true);
+        assert!(infobar::is_open());
+        with_app(|app| { app.change_info_bar("infobar:enabled", false); });
+        assert!(!infobar::is_open(), "Switched off, it closes.");
+        assert!(with_app_value(|app| app.infobar_hotkey.is_none()));
+        period_window.invoke_navigate(settings::Page::Activities as i32);
         assert_eq!(period_window.get_period_page(), 1);
         let names = |window: &SettingsWindow| window.get_period_rows().iter().map(|row| row.name.to_string()).collect::<Vec<_>>();
         assert_eq!(names(&period_window), ["Laufen", "Lesen"]);
@@ -3720,7 +4304,7 @@ mod tests {
         period_window.invoke_period_edit(yoga_id.clone().into(), "text".into(), "".into());
         assert!(period_window.get_period_rows().row_data(1).unwrap().text_field);
         capture_window(period_window.window(), "settings-activities");
-        period_window.invoke_navigate(7);
+        period_window.invoke_navigate(settings::Page::Values as i32);
         assert_eq!(period_window.get_period_page(), 2);
         assert_eq!(period_window.get_period_rows().row_data(0).unwrap().kind, 2, "The daily rating first.");
         assert_eq!(names(&period_window)[1], "Stress");
@@ -3742,7 +4326,7 @@ mod tests {
             let sync_folder = std::env::temp_dir().join(format!("j-terminal-ui-drive-{}", uuid::Uuid::new_v4()));
             let drive = drive::start(drive::Config { secrets: drive::secrets::Store::new(sync_folder.join("app")), vault: Some(sync_folder.join("vault")),
                 state: sync_folder.join("j-terminal-drive.json") }, drive::schedule::Moment::Manual, 15, |_| {}).unwrap();
-            period_window.invoke_navigate(8);
+            period_window.invoke_navigate(settings::Page::Sync as i32);
             period_window.invoke_begin_session();
             let ids = || period_window.get_rows().iter().map(|row| row.id.to_string()).collect::<Vec<_>>();
             assert_eq!(ids()[..3], ["drive:status", "drive:client", "drive:secret"]);
@@ -3816,7 +4400,8 @@ mod tests {
             capture_window(keys_window.window(), "settings-reopen");
             {
                 use slint::platform::{PointerEventButton, WindowEvent};
-                let at = slint::LogicalPosition::new(600.0, 627.0);
+                // The time's row, under the window's rows (style, position, look) and the appearance's.
+                let at = slint::LogicalPosition::new(600.0, 715.0 + settings_theme.get_settings_detail_height());
                 keys_window.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
                 keys_window.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
                 let press = |text: slint::SharedString| {
@@ -4120,7 +4705,16 @@ mod tests {
         for scale in [1.25, 1.5, 2.0] {
             bar.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
             with_app(|app| app.draw());
-            assert_eq!(bar.get_choices().row_data(0).unwrap().icon.size().width, (bar.global::<Theme>().get_icon_size() * scale).round() as u32, "Icon masks match the physical display density.");
+            let theme = bar.global::<Theme>();
+            assert_eq!(bar.get_choices().row_data(0).unwrap().icon.size().width, (theme.get_icon_size() * scale).round() as u32, "Icon masks match the physical display density.");
+            // Shown 1:1: every icon size is a whole number of physical pixels, so no mask is stretched by a fraction.
+            for size in [theme.get_icon_size(), theme.get_label_icon_size(), theme.get_day_tag_icon_size(), theme.get_type_icon_size(), theme.get_footer_icon_size(), theme.get_cal_icon_size(), theme.get_search_icon_size(), theme.get_keycap_icon_size()] {
+                let physical = size * scale;
+                assert!((physical - physical.round()).abs() < 1e-3, "{size} px at {scale}: {physical} physical pixels");
+            }
+            // The header's today icon is drawn for the size it is shown at (it was stretched from a smaller one).
+            assert_eq!(bar.get_icon_today().size().width, (theme.get_label_icon_size() * scale).round() as u32);
+            assert_eq!(bar.get_icon_menu_back().size().width, (theme.get_label_icon_size() * scale).round() as u32);
             capture(&bar, &format!("icons-dpi-{}", (scale * 100.0) as u32));
         }
         bar.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
@@ -4165,6 +4759,27 @@ mod tests {
         send_key_combo(&bar, [K::Escape]);
         assert!(!bar.get_cal_focus());
         assert_eq!(value(F::Day), "", "Esc without a range leaves the date as it was.");
+        // F6 from anywhere (here the form): going through the calendar, not making an entry; ↓ chooses the entries.
+        send_key_combo(&bar, [K::F6]);
+        assert!(bar.get_cal_focus(), "F6 gives the calendar the keyboard");
+        assert_eq!(bar.get_footer_label(), "Kalender durchgehen");
+        send_key_combo(&bar, [K::DownArrow]);
+        let picked = || bar.get_cal_blocks().iter().any(|b| b.picked) || bar.get_cal_chips().iter().any(|c| c.picked) || bar.get_cal_lanes().iter().any(|l| l.picked);
+        assert!(picked(), "The entry chosen is ringed in the calendar.");
+        capture(&bar, "calendar-browse");
+        // Tab: into the hours, as when making an entry; ↓ goes through the appointments there.
+        send_key_combo(&bar, [K::Tab]);
+        send_key_combo(&bar, [K::DownArrow]);
+        assert!(bar.get_cal_has_caret() && picked());
+        capture(&bar, "calendar-browse-hours");
+        send_key_combo(&bar, [K::Tab]);
+        // Strg+E: making an entry there (the caret as before), and back to going through.
+        key_with_modifiers(&bar, &[K::Control], "e");
+        assert!(bar.get_cal_focus() && bar.get_footer_label() != "Kalender durchgehen" && !picked());
+        key_with_modifiers(&bar, &[K::Control], "e");
+        assert!(bar.get_cal_focus() && bar.get_footer_label() == "Kalender durchgehen");
+        send_key_combo(&bar, [K::Escape]);
+        assert!(!bar.get_cal_focus(), "Esc: back to the form.");
 
         // The mouse, as in the app. Left click on a day opens it, a second one closes it again.
         let m = with_app_value(|app| app.state.metrics);
@@ -4350,6 +4965,28 @@ mod tests {
         let at_lane = pixel(calendar_x + 8, 170);
         assert_eq!((at_lane.r, at_lane.g, at_lane.b), (head.red(), head.green(), head.blue()), "The month heading is visible over multiday lanes.");
         visual.hide().unwrap();
+
+        // A page's own window (docked style): its own size, × in the page's top line (no caption), the notepad over its
+        // whole width, no calendar and nothing stacked.
+        let apart = Bar::new().unwrap();
+        let theme = apart.global::<Theme>();
+        apart.set_apart(true);
+        apart.set_screen_width(1600.0);
+        apart.set_screen_height(900.0);
+        apart.set_notepad_open(true);
+        assert_eq!(apart.get_content_width(), theme.get_apart_width());
+        assert_eq!(apart.get_content_height(), theme.get_apart_height());
+        assert_eq!(apart.get_form_space(), apart.get_content_width(), "The notepad takes the whole window.");
+        assert!(!apart.get_stacked());
+        // On a small screen it keeps inside what is left under the terminal.
+        apart.set_screen_width(700.0);
+        apart.set_screen_height(380.0);
+        assert_eq!((apart.get_content_width(), apart.get_content_height()), (700.0, 380.0));
+        apart.show().unwrap();
+        apart.set_notepad_heading("Notizblock".into());
+        assert_eq!(apart.window().size().height as f32, 380.0, "No caption above the page.");
+        capture(&apart, "apart-notepad");
+        apart.hide().unwrap();
         if std::env::var_os("J_TERMINAL_UI_CAPTURE").is_some() {
             // A closed, checkpointed fixture for native visual and memory checks with --data, never the real vault.
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-check/native-test");

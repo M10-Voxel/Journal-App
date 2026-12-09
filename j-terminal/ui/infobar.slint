@@ -1,0 +1,113 @@
+import { Theme } from "theme.slint";
+
+// A value with its bar (a day value, the processor's load …); `has-fill`: the bar shows `fill` (0–1).
+export struct InfoMeter { label: string, value: string, fill: float, has-fill: bool, color: color }
+
+// A tile of the panel.
+component InfoTile inherits Rectangle {
+    in property <string> heading;
+    background: Theme.raised;
+    border-radius: Theme.infobar-tile-radius;
+    VerticalLayout {
+        padding: Theme.infobar-list-padding;
+        spacing: Theme.infobar-line-gap;
+        alignment: start;
+        if root.heading != "": Text { text: root.heading; color: Theme.muted; font-size: Theme.small-size; font-weight: Theme.weight-medium; }
+        @children
+    }
+}
+
+// One line: the label, a thin bar and the value.
+component InfoMeterRow inherits HorizontalLayout {
+    in property <InfoMeter> meter;
+    in property <length> label-width: Theme.infobar-label-width;
+    spacing: Theme.infobar-meter-gap;
+    height: Theme.infobar-meter-row;
+    Text { width: root.label-width; text: root.meter.label; color: Theme.muted; font-size: Theme.small-size; overflow: elide; vertical-alignment: center; }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Rectangle {
+            height: Theme.infobar-meter-height;
+            background: Theme.inset;
+            border-radius: self.height / 2;
+            Rectangle {
+                x: 0px; width: root.meter.has-fill ? parent.width * clamp(root.meter.fill, 0, 1) : 0px;
+                background: root.meter.color; border-radius: parent.border-radius;
+            }
+        }
+    }
+    Text { min-width: Theme.infobar-value-width; text: root.meter.value; color: Theme.strong; font-size: Theme.small-size; font-family: Theme.write-font;
+        horizontal-alignment: right; vertical-alignment: center; }
+}
+
+// The panel "Jetzt" at the top edge of the screen (docs/plan.md, section 7): its own small window, made when it opens
+// and dropped when it closes, at its own place on the edge (F1 → Info-Leiste): the time, the date, the computer's load
+// and today's values. infobar.rs moves it down out of the top edge and leaves its top `infobar-radius` above the screen,
+// so of the corners Windows rounds only the bottom ones show. Every part can be switched off; it is as wide as what is on.
+export component InfoBarWindow inherits Window {
+    in property <bool> show-clock: true;
+    in property <bool> show-date: true;
+    in property <bool> show-values: true;
+    in property <bool> show-system: true;
+    in property <string> time;
+    in property <string> date;
+    in property <string> values-heading;
+    in property <string> values-empty;
+    in property <[InfoMeter]> values;
+    in property <[InfoMeter]> system;
+    out property <length> full-width: max(Theme.infobar-min-width, row.preferred-width);
+    // While it comes out of the edge: how far its content still is above (main.rs `reveal`).
+    in property <length> slide;
+    callback dismiss();
+    public function take-focus() { keys.focus(); }
+
+    title: "J-TerminaL";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.background;
+    default-font-family: Theme.ui-font;
+    width: root.full-width;
+    height: Theme.infobar-radius + Theme.infobar-height;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.dismiss(); return accept; }
+            reject
+        }
+    }
+
+    row := HorizontalLayout {
+        y: Theme.infobar-radius - root.slide;
+        height: Theme.infobar-height;
+        padding: Theme.infobar-padding;
+        spacing: Theme.infobar-gap;
+        alignment: start;
+        // The time, the date and the computer's load under them.
+        if root.show-clock || root.show-date || root.show-system: InfoTile {
+            width: Theme.infobar-now-width;
+            if root.show-clock || root.show-date: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: Theme.infobar-line-gap;
+                if root.show-clock: Text {
+                    text: root.time; color: Theme.strong; font-size: Theme.infobar-clock-size; font-weight: Theme.weight-medium; horizontal-alignment: center;
+                }
+                if root.show-date: Text {
+                    text: root.date; color: root.show-clock ? Theme.muted : Theme.text; font-size: root.show-clock ? Theme.small-size : Theme.row-size;
+                    horizontal-alignment: center; overflow: elide;
+                }
+            }
+            if root.show-system: VerticalLayout {
+                alignment: end;
+                for meter in root.system: InfoMeterRow { meter: meter; label-width: Theme.infobar-system-label-width; }
+            }
+        }
+        if root.show-values: InfoTile {
+            width: Theme.infobar-values-width;
+            heading: root.values-heading;
+            if root.values.length == 0: Text { text: root.values-empty; color: Theme.placeholder; font-size: Theme.small-size; }
+            for meter in root.values: InfoMeterRow { meter: meter; }
+        }
+    }
+}

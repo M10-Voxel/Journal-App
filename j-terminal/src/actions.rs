@@ -3,7 +3,7 @@
 //! day's general actions, the entry form, or the notepad. Every action shows the keys it also has, as they are set now.
 //! The model has no window; `form.rs` keeps the open menu and carries out what is chosen.
 use crate::calendar::Rgb;
-use crate::day::Action;
+use crate::day::{Action, ActivityAction};
 use crate::engine::parse::fold;
 
 /// What an action does.
@@ -11,6 +11,10 @@ use crate::engine::parse::fold;
 pub enum Id {
     /// Something done to the chosen entry of the day view.
     Entry(Action),
+    /// Something done to the chosen activity of the day view (its note, tick, timer, time).
+    Activity(ActivityAction),
+    /// The chosen value of the day view (a rating, a scale) is taken away.
+    ValueReset,
     NewTask, NewEvent, NewNote, Today, Notebook, Undo, Redo, Settings,
     /// The entry form.
     Save, SaveStay, Priority, Repeat, Plan, Description, Reminder, Icon, Discard,
@@ -49,6 +53,9 @@ impl Id {
                 Action::Delete => "day-remove",
                 Action::Kind | Action::Jump => return None,
             },
+            Id::Activity(ActivityAction::Reset) => "day-activity-reset",
+            Id::Activity(ActivityAction::Stop) => "day-timer-stop",
+            Id::Activity(_) | Id::ValueReset => return None,
             Id::NewTask => "day-task",
             Id::NewEvent => "day-event",
             Id::NewNote => "day-note",
@@ -78,7 +85,13 @@ impl Id {
 
     /// Keys that are fixed (not in the settings).
     pub fn fixed_keys(self) -> &'static str {
-        match self { Id::Discard | Id::NotesClose => "Esc", _ => "" }
+        match self {
+            Id::Discard | Id::NotesClose => "Esc",
+            Id::ValueReset => "Delete",
+            Id::Activity(ActivityAction::Done) => "Space",
+            Id::Activity(ActivityAction::Timer) => "Enter",
+            _ => "",
+        }
     }
 }
 
@@ -111,6 +124,10 @@ pub struct Menu {
     pub query: String,
     pub pick: usize,
     pub entry: Option<String>,
+    /// The activity it is about (the day view's cursor on one).
+    pub activity: Option<String>,
+    /// The value (rating, scale) it is about.
+    pub value: Option<String>,
     pub app_menu: bool,
 }
 

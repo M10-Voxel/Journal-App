@@ -37,6 +37,8 @@ pub struct Drawn { pub size: u32, pub alpha: Vec<u8> }
 /// renderer receives exactly the display-sized mask, so its texture scaling cannot undo the antialiasing.
 /// Only the small final mask is cached; the high-resolution working buffer is dropped here.
 pub fn draw(name: &str, size: u32) -> Option<Drawn> {
+    // The Journal app's own symbols are drawn the same way from their SVGs.
+    if name.starts_with("journal-") { return crate::journal_icons::draw(name, size); }
     let (_, path) = all().iter().find(|(known, _)| *known == name)?;
     const SAMPLES: u32 = 8;
     let size = size.max(1);

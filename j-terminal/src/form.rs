@@ -10,6 +10,7 @@
 //! * `Shift+Enter` creates the entry and keeps the window, `Strg+Enter` creates it and closes.
 mod search;
 mod notes;
+mod info;
 
 use std::collections::BTreeSet;
 use chrono::{Local, NaiveDate, Timelike};
@@ -32,8 +33,10 @@ use crate::texts::{action_texts, form_texts, notepad_texts, texts, FormTexts, La
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key { Tab, Up, Down, Left, Right, Enter, Escape, Space, PageUp, PageDown, Home, End, Insert, Delete, Digit(u8), Undo, Redo, Quit,
-    /// F6: the keyboard goes to the calendar and back.
+    /// F6: the keyboard goes to the calendar (to go through it) and back.
     Focus,
+    /// Strg+E in the calendar: between going through it and making an entry in it.
+    CalendarMode,
     /// Alt+P: important or not (the flag beside the title).
     Priority,
     /// Alt+B/R/I: to the description, the reminder or the icon (their line shows while it is used).
@@ -154,7 +157,20 @@ pub enum Panel {
 
 /// The calendar beside the form as the window draws it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CalendarView { pub layout: Layout, pub focus: bool, pub metrics: Metrics }
+pub struct CalendarView {
+    pub layout: Layout,
+    /// The keyboard is in the calendar (going through it or making an entry).
+    pub focus: bool,
+    /// Going through it: the entry chosen (its index among the calendar's items).
+    pub picked: Option<usize>,
+    pub metrics: Metrics,
+}
+
+/// Going through the calendar with the keyboard (F6), as making an entry there: on the side of the day (what has no time
+/// or lasts several days) or in its hours (Tab), and there at a minute. Chosen: one of the entries shown (the stored day
+/// and the id). The day view at the left follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Browse { pub day: NaiveDate, pub entry: Option<(NaiveDate, String)>, pub hours: bool, pub minute: u32 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
@@ -195,6 +211,11 @@ pub struct View {
     pub title_hint: String,
     /// The title or the type has the keyboard (the input sits in the top line).
     pub in_header: bool,
+    /// The title of a template with gaps, while it has the keyboard: its words and its gaps (each a field of its own,
+    /// with its hint and what is written into it), and the gap being written in.
+    pub fill: Vec<crate::templates::Piece>,
+    pub fill_active: Option<usize>,
+    pub fill_epoch: u64,
     /// The title has a problem (it is missing when creating was tried).
     pub title_error: bool,
     /// The entry is important (the flag beside the title).
@@ -220,7 +241,14 @@ pub enum Context {
     NotesList,
     NotesRead,
     NotesEdit,
+    /// Going through the calendar.
+    Calendar,
 }
+
+/// Docked at the top, the left shows one part of a day at a time (docs/plan.md, section 7): its entries, or (with
+/// `/Bewertung`) the rating and the day values, or (with `/Aktivitäten`) the activities. Esc goes back to the entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DockPart { #[default] Entries, Values, Activities }
 
 /// What the window has to do after a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -264,6 +292,8 @@ pub enum Pane { Search, Entry,
     Menu,
     /// The notepad's own inputs.
     Notes,
+    /// The calendar's own keys (going through it).
+    Calendar,
 }
 
 /// A command offered under the search bar.
@@ -364,6 +394,8 @@ pub struct Form {
     /// What the calendar shows now (the mouse is matched against it).
     shown_layout: Layout,
     shown_entries: Vec<Option<(NaiveDate, String)>>,
+    /// The calendar's items as shown (by the same index): when each is, for the hover card.
+    shown_items: Vec<calendar::Item>,
     shown_metrics: Metrics,
     /// The moment given to `at` stays (tests); otherwise each showing reads the clock.
     fixed_clock: bool,
@@ -380,6 +412,8 @@ pub struct Form {
     command_selected: usize,
     notepad: Option<notepad::Draft>,
     suspended_notes: Vec<notepad::Draft>,
+    /// Docked: what the left shows of a day (its entries, or with `/Bewertung` / `/Aktivitäten` those instead).
+    pub dock_part: DockPart,
     /// How much taller the days are (Strg+wheel), how much wider the hours (Strg+Shift+wheel), and the minute at the
     /// left edge of the hours (Shift+wheel).
     zoom_days: f32,
@@ -396,8 +430,10 @@ pub struct Form {
     /// The templates (`#Name`), and the name of the one being written in the form (`/Vorlage Name`).
     pub templates: crate::templates::Templates,
     template: Option<String>,
-    /// Where the gap of the title chosen last begins (Tab goes on to the gap after it).
-    gap_at: Option<usize>,
+    /// The title's gaps while it has the keyboard, and the one being written in (Tab goes on to the next).
+    fill: Option<(Vec<crate::templates::Piece>, usize)>,
+    /// Counts the times the gaps were laid out anew (their fields then start from what is kept here).
+    fill_epoch: u64,
     /// A tag made in a picker that only hands back a choice (the notepad): the window opens the tag editor on it.
     tag_edit: Option<String>,
     /// Saving an edited entry of a series or with plans waits for the scope (the actions list the ways; `true`: stay
@@ -411,6 +447,8 @@ pub struct Form {
     notes_query_set: Option<String>,
     /// The form was filled from a template: its title stays as written (its words are not read as a day or a tag).
     from_template: bool,
+    /// The keyboard goes through the calendar (F6).
+    browse: Option<Browse>,
 }
 
 /// The options of a field, open after Enter.
@@ -542,9 +580,9 @@ impl Form {
         Form { journal, snapshot, language, preferences: Default::default(), today, now: minutes, backup: v.clone(), v, active: TITLE, buffer: String::new(), row_error: None, query: String::new(),
             pick: 0, editor: Editor::default(), menu: None, tried: false, last_saved: None, status: None, flash: None,
             metrics: Metrics::default(), options: None, options_backup: Values::default(), cal_top: repeat::shift(today, -1), cal_offset: 0.0, cal_target: None,
-            cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_metrics: Metrics::default(),
-            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
-            templates: Default::default(), template: None, gap_at: None, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
+            cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_items: Vec::new(), shown_metrics: Metrics::default(),
+            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
+            templates: Default::default(), template: None, fill: None, fill_epoch: 0, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
     }
 
     fn t(&self) -> &'static Texts { texts(self.language) }
@@ -587,6 +625,7 @@ impl Form {
     /// with changes stays, everything else closes.
     pub fn back_to_start(&mut self) -> Effect {
         self.menu = None;
+        self.dock_part = DockPart::Entries;
         self.applying = None;
         if self.suspended_notes.is_empty() && self.notepad.as_ref().is_some_and(|draft| !draft.dirty()) {
             if let Some(draft) = self.notepad.take() { self.show_day(draft.date); }
@@ -627,6 +666,10 @@ impl Form {
     }
 
     /// Reads the journal again when it changed (or the day did); true when it did.
+    /// Everything read anew (tests: changes written through the same connection).
+    #[cfg(test)]
+    pub fn reload(&mut self) { if let (Some(journal), Some(snapshot)) = (&self.journal, &mut self.snapshot) { let _ = snapshot.reload(&journal.store); } }
+
     pub fn refresh(&mut self) -> bool {
         let (today, minutes) = if self.fixed_clock { (self.today, self.now) } else { now() };
         let changed = match (&self.journal, &mut self.snapshot) {
@@ -739,11 +782,11 @@ impl Form {
     }
 
     fn searching(&self) -> bool {
-        !self.entry_open && self.notepad.is_none() && !self.search.trim().is_empty()
+        !self.entry_open && !self.notepad_modal() && !self.search.trim().is_empty()
     }
 
     pub fn choose_command(&mut self, index: usize) -> Effect {
-        if self.entry_open || self.notepad.is_some() { return Effect::default(); }
+        if self.entry_open || self.notepad_modal() { return Effect::default(); }
         match self.commands().get(index).map(|command| command.action.clone()) {
             Some(CommandAction::Filter(query, cursor)) => {
                 self.search_at(&query, cursor);
@@ -791,6 +834,11 @@ impl Form {
                     CommandAction::Redo => self.run(ActionId::Redo, None),
                     _ => {
                         let rating = action == CommandAction::Rating;
+                        if self.preferences.style == crate::settings::TerminalStyle::Docked {
+                            self.dock_part = if rating { DockPart::Values } else { DockPart::Activities };
+                            // A day's part: from a week … year back to the day.
+                            if self.view != crate::features::View::Day { self.set_view(crate::features::View::Day); }
+                        }
                         let out = self.with_pane(|pane, cx| pane.focus_period(cx, rating));
                         self.pane_effect(out)
                     }
@@ -818,7 +866,6 @@ impl Form {
             Key::Undo => self.undo_last(false),
             Key::Redo => self.undo_last(true),
             Key::Quit => Effect { quit: true, ..Effect::default() },
-            Key::Focus => { self.open_entry(); let effect = self.open_options(Field::Day); Effect { focus: Some(Pane::Entry), ..effect } }
             // ↓ (or Tab) without commands: into the day view.
             Key::Down | Key::Tab if commands.is_empty() && !self.searching() => { let out = self.with_pane(|pane, cx| pane.enter(cx)); self.pane_effect(out) }
             Key::Up | Key::Down if !commands.is_empty() => {
@@ -834,6 +881,11 @@ impl Form {
             }
             Key::Enter => self.choose_command(self.command_selected),
             Key::Escape if !self.search.is_empty() => { self.search_edited(""); Effect { search: Some(String::new()), ..Effect::default() } }
+            Key::Escape if self.dock_part != DockPart::Entries => {
+                self.dock_part = DockPart::Entries;
+                self.pane.cursor = None;
+                Effect { focus: Some(Pane::Search), ..Effect::default() }
+            }
             Key::Escape => Effect { hide: true, ..Effect::default() },
             _ => Effect::default(),
         }
@@ -854,7 +906,7 @@ impl Form {
         self.entry_open = false;
         self.editing = None;
         self.template = None;
-        self.gap_at = None;
+        self.fill = None;
         self.from_template = false;
         self.v = Values::default();
         self.kind_chosen = false;
@@ -943,8 +995,7 @@ impl Form {
         self.hits.clear();
         self.status = None;
         let effect = self.enter_row(TITLE);
-        let select = self.select_gap(None);
-        Effect { search: Some(String::new()), focus: Some(Pane::Entry), select, ..effect }
+        Effect { search: Some(String::new()), focus: Some(Pane::Entry), ..effect }
     }
 
     /// `/Vorlage Name`: the form opens for the template (with what it has when it is there), without a day.
@@ -1004,11 +1055,38 @@ impl Form {
         }
     }
 
-    /// The title's next gap after the one chosen last (none: the first) is selected.
-    fn select_gap(&mut self, after: Option<usize>) -> Option<(usize, usize)> {
-        let gap = crate::templates::next_gap(&self.buffer, after)?;
-        self.gap_at = Some(gap.start);
-        Some((gap.start, gap.end))
+    /// The title takes the keyboard: with gaps (not while a template itself is written), each becomes a field of its
+    /// own, the first one being written in.
+    fn start_fill(&mut self) {
+        self.fill = if FIELDS[self.active] == Field::Title && self.template.is_none() && self.from_template {
+            crate::templates::pieces(&self.v.title).filter(|pieces| crate::templates::gap_count(pieces) <= crate::templates::MAX_GAPS).map(|pieces| (pieces, 0))
+        } else { None };
+        self.fill_epoch += 1;
+    }
+
+    /// Text written into gap `index` of the title.
+    pub fn gap_edited(&mut self, index: usize, text: &str) {
+        let Some((pieces, active)) = &mut self.fill else { return };
+        let gaps: Vec<usize> = pieces.iter().enumerate().filter(|(_, piece)| matches!(piece, crate::templates::Piece::Gap { .. })).map(|(at, _)| at).collect();
+        let Some(&at) = gaps.get(index) else { return };
+        if let crate::templates::Piece::Gap { value, .. } = &mut pieces[at] { *value = text.to_string(); }
+        *active = index;
+        self.v.title = crate::templates::compose(pieces);
+        self.buffer = self.v.title.clone();
+        self.status = None;
+        self.flash = None;
+        self.row_error = None;
+    }
+
+    /// Tab (or Shift+Tab) in a title with gaps: to the next (previous) gap; after the last (before the first) on to
+    /// the next (previous) field.
+    fn fill_tab(&mut self, back: bool) -> Effect {
+        let Some((pieces, active)) = &mut self.fill else { return self.move_field(if back { -1 } else { 1 }) };
+        let count = pieces.iter().filter(|piece| matches!(piece, crate::templates::Piece::Gap { .. })).count();
+        if !back && *active + 1 < count { *active += 1; return Effect { focus: Some(Pane::Entry), ..Effect::default() }; }
+        if back && *active > 0 { *active -= 1; return Effect { focus: Some(Pane::Entry), ..Effect::default() }; }
+        self.fill = None;
+        self.move_field(if back { -1 } else { 1 })
     }
 
     // ----- Text of the fields -----
@@ -1109,7 +1187,6 @@ impl Form {
     fn enter_row(&mut self, index: usize) -> Effect {
         self.active = index;
         self.backup = self.v.clone();
-        self.gap_at = None;
         self.row_error = None;
         self.query.clear();
         self.flash = None;
@@ -1121,6 +1198,7 @@ impl Form {
             _ => 0,
         };
         self.buffer = self.text_of(field);
+        self.start_fill();
         Effect { text: Some(if field.text() { self.buffer.clone() } else { String::new() }), ..Effect::default() }
     }
 
@@ -1337,6 +1415,15 @@ impl Form {
     // ----- The notepad -----
 
     pub fn notepad(&self) -> Option<&notepad::Draft> { self.notepad.as_ref() }
+
+    /// The notepad takes the window (the search, the day view and the form wait). Docked at the top it has a window
+    /// of its own instead, and the terminal goes on beside it (docs/plan.md, section 7).
+    pub fn notepad_modal(&self) -> bool {
+        self.notepad.is_some() && self.preferences.style != crate::settings::TerminalStyle::Docked
+    }
+
+    /// The notepad is open in a window of its own (docked style).
+    pub fn notepad_apart(&self) -> bool { self.notepad.is_some() && !self.notepad_modal() }
 
     pub fn open_notepad(&mut self) -> Effect {
         if !self.preferences.features.notebook && self.notepad.is_none() {
@@ -1698,6 +1785,8 @@ impl Form {
     // ----- Keys -----
 
     pub fn key(&mut self, key: Key, mods: Mods) -> Effect {
+        if key == Key::Focus { return self.toggle_calendar(); }
+        if key == Key::CalendarMode { return self.toggle_calendar_mode(); }
         if let Some(Options::GoToDate(cursor)) = self.options {
             if key == Key::Enter { return self.pick_month_date(cursor); }
             if key == Key::Escape {
@@ -1707,7 +1796,7 @@ impl Form {
             if let Some(date) = self.month_cursor(cursor, key) { self.options = Some(Options::GoToDate(date)); }
             return Effect::default();
         }
-        if self.notepad.is_some() {
+        if self.notepad_modal() {
             return match key {
                 Key::Enter if mods.ctrl => self.finish_notepad(true),
                 Key::Escape => self.finish_notepad(false),
@@ -1736,24 +1825,22 @@ impl Form {
         }
         if self.options.is_some() { return self.options_key(key, mods); }
         match key {
-            Key::Focus => self.open_options(Field::Day),
             Key::Escape => {
                 if self.v != self.backup {
                     self.v = self.backup.clone();
                     self.row_error = None;
                     self.query.clear();
                     self.buffer = self.text_of(self.field());
-                    return Effect { text: Some(if self.field().text() { self.buffer.clone() } else { String::new() }), ..Effect::default() };
+                    // The gaps come back empty.
+                    self.start_fill();
+                    return Effect { text: Some(if self.field().text() { self.buffer.clone() } else { String::new() }), focus: self.fill.as_ref().map(|_| Pane::Entry), ..Effect::default() };
                 }
                 self.close_entry()
             }
             Key::Down if mods.alt => self.open_options(self.field()),
             Key::Up => self.move_line(-1),
             Key::Down => self.move_line(1),
-            Key::Tab if !mods.shift && self.field() == Field::Title && self.gap_at.is_some() => match self.select_gap(self.gap_at) {
-                Some(select) => Effect { select: Some(select), ..Effect::default() },
-                None => self.move_field(1),
-            },
+            Key::Tab if self.field() == Field::Title && self.fill.is_some() => self.fill_tab(mods.shift),
             Key::Tab => self.move_field(if mods.shift { -1 } else { 1 }),
             Key::Enter => match self.field() {
                 Field::Plan | Field::Day | Field::Start | Field::End | Field::Repeat | Field::Tag | Field::Icon | Field::Reminder => self.open_options(self.field()),
@@ -1982,7 +2069,6 @@ impl Form {
             Key::Escape if c.anchor.is_some() => { c.anchor = None; }
             Key::Escape => return self.cancel_options(),
             Key::Tab => { c.hours = !c.hours; c.anchor = None; }
-            Key::Focus => return self.take_options(0),
             Key::Up | Key::Down | Key::Left | Key::Right | Key::PageUp | Key::PageDown | Key::Home => {
                 if mods.shift { if c.anchor.is_none() { c.anchor = Some((c.day, c.minute)); } } else { c.anchor = None; }
                 let sign: i64 = if matches!(key, Key::Up | Key::Left | Key::PageUp) { -1 } else { 1 };
@@ -2203,7 +2289,7 @@ impl Form {
         if self.month_picker_open() {
             return if kind == 0 { self.key(Key::Escape, Mods::default()) } else { Effect::default() };
         }
-        if self.notepad.is_some() && button != 0 { return Effect::default(); }
+        if self.notepad_modal() && button != 0 { return Effect::default(); }
         let m = self.shown_metrics;
         // The middle button chooses the day the day view shows (opening a day stays with the left one).
         if button == 2 {
@@ -2263,7 +2349,7 @@ impl Form {
 
     fn open_calendar_entry(&mut self, index: usize) -> Effect {
         let Some((date, id)) = self.shown_entries.get(index).and_then(Clone::clone) else { return Effect::default(); };
-        if self.notepad.is_some() || self.pane.edit.is_some() || self.pane.side.is_some() { return Effect::default(); }
+        if self.notepad_modal() || self.pane.edit.is_some() || self.pane.side.is_some() { return Effect::default(); }
         let original = self.editing.as_ref().map(|(date, entry)| Self::entry_values(*date, entry)).unwrap_or_default();
         if self.entry_open && (self.v != original || self.row_error.is_some()) {
             self.status = Some((self.ft().finish_entry_first.into(), true));
@@ -2277,6 +2363,9 @@ impl Form {
         }
         effect
     }
+
+    /// When the calendar's item `index` is (its first and last day, its times).
+    pub fn calendar_item(&self, index: usize) -> Option<&calendar::Item> { self.shown_items.get(index) }
 
     fn calendar_preview_entry(&self, index: usize) -> Option<&journal_core::storage::Entry> {
         let (date, id) = self.shown_entries.get(index)?.as_ref()?;
@@ -2309,9 +2398,20 @@ impl Form {
     }
 
     pub fn calendar_keyboard_preview(&self, step: usize) -> Option<(usize, f32, f32, &journal_core::storage::Entry)> {
-        let Some(Options::Calendar(cursor)) = self.options else { return None; };
+        let day = match (&self.options, &self.browse) {
+            (Some(Options::Calendar(cursor)), _) => cursor.day,
+            (_, Some(browse)) => {
+                if let Some(entry) = &browse.entry {
+                    let index = self.shown_entries.iter().position(|shown| shown.as_ref() == Some(entry))?;
+                    let (_, x, y) = self.preview_anchors(browse.day).find(|(item, ..)| *item == index)?;
+                    return Some((index, x, y, self.calendar_preview_entry(index)?));
+                }
+                browse.day
+            }
+            _ => return None,
+        };
         let mut seen = BTreeSet::new();
-        let mut candidates = self.preview_anchors(cursor.day)
+        let mut candidates = self.preview_anchors(day)
             .filter(|(index, ..)| seen.insert(*index))
             .filter_map(|(index, x, y)| Some((index, x, y, self.calendar_preview_entry(index)?)))
             .collect::<Vec<_>>();
@@ -2338,6 +2438,219 @@ impl Form {
         self.status = None;
         self.buffer = self.text_of(self.field());
         Effect { text: Some(if self.field().text() { self.buffer.clone() } else { String::new() }), ..Effect::default() }
+    }
+
+    // ----- Going through the calendar (F6) -----
+
+    /// The keyboard goes through the calendar.
+    pub fn browsing(&self) -> Option<&Browse> { self.browse.as_ref() }
+
+    /// F6: into the calendar to go through it, or out again (from making an entry there: what is chosen is taken).
+    fn toggle_calendar(&mut self) -> Effect {
+        if self.browse.is_some() { return self.leave_browse(); }
+        if matches!(self.options, Some(Options::Calendar(_))) { return Effect { focus: Some(Pane::Entry), ..self.take_options(0) }; }
+        let day = match (&self.editing, self.entry_open) {
+            (Some((date, _)), true) => *date,
+            _ if self.entry_open => self.v.days.iter().next().copied().unwrap_or(self.today),
+            _ => self.day_shown(),
+        };
+        self.enter_browse(day)
+    }
+
+    fn enter_browse(&mut self, day: NaiveDate) -> Effect {
+        // A picker of the form or of the day stays behind (its values as before).
+        if self.month_picker_open() || self.options.is_some() { let _ = self.cancel_options(); }
+        self.menu = None;
+        self.status = None;
+        let minute = ((self.now / 60 + 1) % 24) * 60;
+        self.browse = Some(Browse { day, entry: None, hours: false, minute });
+        // The entry chosen in the day view is where it starts (in the hours when it has a time there).
+        if let (Some(crate::day_view::Item::Entry(id)), false) = (&self.pane.cursor, self.entry_open || self.notepad_modal() || day != self.day_shown()) {
+            let id = id.clone();
+            for hours in [false, true] {
+                if let Some((entry, at)) = self.day_entries(day, hours).into_iter().find(|(entry, _)| entry.1 == id) {
+                    self.browse = Some(Browse { day, entry: Some(entry), hours, minute: if hours { at } else { minute } });
+                    break;
+                }
+            }
+        }
+        self.follow_browse();
+        Effect { focus: Some(Pane::Calendar), ..Effect::default() }
+    }
+
+    /// Esc or F6: back where the keyboard was (the day view keeps the entry chosen).
+    fn leave_browse(&mut self) -> Effect {
+        self.browse = None;
+        Effect { focus: Some(self.home_pane()), ..Effect::default() }
+    }
+
+    /// The day view at the left shows the day gone to, with the entry chosen (not while the form or the notepad is open).
+    fn follow_browse(&mut self) {
+        let Some(browse) = self.browse.clone() else { return };
+        if self.entry_open || self.notepad_modal() { return; }
+        if browse.day != self.day_shown() { self.show_day(browse.day); }
+        self.pane.cursor = browse.entry.map(|(_, id)| crate::day_view::Item::Entry(id));
+    }
+
+    /// The pieces shown on `day` in one part of it (the side, or the hours): their item, left, right, top and bottom.
+    fn pieces(&self, day: NaiveDate, hours: bool) -> Vec<(usize, f32, f32, f32, f32)> {
+        let (layout, m) = (&self.shown_layout, &self.shown_metrics);
+        let Some(row) = layout.rows.iter().find(|row| row.date == day) else { return Vec::new() };
+        let all: Vec<(usize, f32, f32, f32, f32)> = if hours {
+            layout.blocks.iter().map(|b| (b.item, b.x, b.y, b.w, b.h)).collect()
+        } else {
+            layout.chips.iter().map(|c| (c.item, c.x, c.y, c.w, c.h)).chain(layout.lanes.iter().map(|l| (l.item, l.x, l.y, l.w, l.h))).collect()
+        };
+        all.into_iter().filter_map(|(index, x, y, w, h)| {
+            let (left, right) = (x.max(0.0), (x + w).min(m.width));
+            let (top, bottom) = (y.max(row.y).max(m.head_h), (y + h).min(row.y + row.h).min(m.height));
+            (right > left && bottom > top && self.shown_entries.get(index).is_some_and(Option::is_some)).then_some((index, left, right, top, bottom))
+        }).collect()
+    }
+
+    /// The entries shown on one part of `day` in the order they stand (at the side from left to right, in the hours by
+    /// their time), each with the minute it begins at. The day is brought into view first, opened, so all of it is there.
+    fn day_entries(&mut self, day: NaiveDate, hours: bool) -> Vec<((NaiveDate, String), u32)> {
+        // The calendar as it is with the day gone to (open and in view), not as it was last drawn.
+        if let Some(browse) = &mut self.browse { browse.day = day; }
+        let _ = self.calendar_view();
+        let mut pieces = self.pieces(day, hours);
+        pieces.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.3.total_cmp(&b.3)));
+        let mut done = BTreeSet::new();
+        let m = self.shown_metrics;
+        // Where it begins: its own time on its first day; on a later day of it, or without a time, where it is drawn.
+        let begins = |index: usize, left: f32| -> u32 {
+            let first = self.shown_entries.get(index).and_then(|shown| shown.as_ref()).is_some_and(|(date, _)| *date == day);
+            let time = self.calendar_preview_entry(index).and_then(|entry| entry.time.as_deref()).and_then(parse::parse_time);
+            match (first, time) { (true, Some(minute)) => minute, (false, Some(_)) => 0, _ => m.minute_at(left) }
+        };
+        pieces.into_iter().filter(|piece| done.insert(piece.0))
+            .filter_map(|(index, left, ..)| Some((self.shown_entries.get(index)?.clone()?, begins(index, left))))
+            .collect()
+    }
+
+    /// The entry in the hours of `day` at `minute` (the upper one where several are).
+    fn entry_at(&mut self, day: NaiveDate, minute: u32) -> Option<(NaiveDate, String)> {
+        let _ = self.day_entries(day, true);
+        let x = self.shown_metrics.x_of(minute as f32 + 0.5);
+        let mut under: Vec<_> = self.pieces(day, true).into_iter().filter(|piece| piece.1 <= x && x < piece.2).collect();
+        under.sort_by(|a, b| a.3.total_cmp(&b.3));
+        under.first().and_then(|piece| self.shown_entries.get(piece.0).cloned().flatten())
+    }
+
+    /// A key while going through the calendar, as when making an entry there: Tab between the side of the day and its
+    /// hours; ↑/↓ from entry to entry of that part (over the days, each day itself between them); Strg+↑/↓ a whole day;
+    /// ←/→ a week at the side, an hour in the hours (Strg: a quarter; the entry there is chosen); Bild↑/↓ a month, Pos1 or
+    /// H today. Enter shows the entry at the left (as a click), or the day in the day view; Space switches a task's
+    /// status; Esc goes back.
+    pub fn browse_key(&mut self, key: day_pane::K, mods: day_pane::Mods) -> Effect {
+        use day_pane::K;
+        let Some(mut browse) = self.browse.clone() else { return Effect::default() };
+        self.status = None;
+        self.flash = None;
+        // In the hours the entry under the cursor is the one chosen.
+        let mut under = false;
+        match key {
+            K::Tab | K::BackTab => { browse.hours = !browse.hours; browse.entry = None; under = browse.hours; }
+            K::Up | K::Down if mods.alt => return Effect::default(),
+            K::Up | K::Down if mods.ctrl => { browse.day = repeat::shift(browse.day, if key == K::Up { -1 } else { 1 }); browse.entry = None; under = browse.hours; }
+            K::Down => {
+                let entries = self.day_entries(browse.day, browse.hours);
+                let at = browse.entry.as_ref().and_then(|entry| entries.iter().position(|(e, _)| e == entry));
+                let next = match at { None if browse.entry.is_none() => entries.first(), Some(i) => entries.get(i + 1), None => None };
+                match next.cloned() {
+                    Some((entry, minute)) => { browse.entry = Some(entry); if browse.hours { browse.minute = minute; } }
+                    None => { browse.day = repeat::shift(browse.day, 1); browse.entry = None; }
+                }
+            }
+            K::Up => {
+                let entries = self.day_entries(browse.day, browse.hours);
+                match browse.entry.as_ref().and_then(|entry| entries.iter().position(|(e, _)| e == entry)) {
+                    Some(0) => browse.entry = None,
+                    Some(i) => { let (entry, minute) = entries[i - 1].clone(); browse.entry = Some(entry); if browse.hours { browse.minute = minute; } }
+                    None => {
+                        browse.day = repeat::shift(browse.day, -1);
+                        browse.entry = None;
+                        if let Some((entry, minute)) = self.day_entries(browse.day, browse.hours).last().cloned() {
+                            browse.entry = Some(entry);
+                            if browse.hours { browse.minute = minute; }
+                        }
+                    }
+                }
+            }
+            K::Left | K::Right if browse.hours => {
+                let sign: i64 = if key == K::Left { -1 } else { 1 };
+                let step = if mods.ctrl { 15 } else { 60 };
+                let minute = (browse.minute as i64 / step * step) + sign * step;
+                browse.day = repeat::shift(browse.day, minute.div_euclid(1440));
+                browse.minute = minute.rem_euclid(1440) as u32;
+                under = true;
+            }
+            K::Left | K::Right => { browse.day = repeat::shift(browse.day, if key == K::Left { -7 } else { 7 }); browse.entry = None; }
+            K::PageUp | K::PageDown => {
+                let moved = if key == K::PageUp { browse.day.checked_sub_months(chrono::Months::new(1)) } else { browse.day.checked_add_months(chrono::Months::new(1)) };
+                browse.day = moved.unwrap_or(browse.day);
+                browse.entry = None;
+                under = browse.hours;
+            }
+            K::Home | K::Char('h' | 'H') if !mods.alt && !mods.ctrl => { browse.day = self.today; browse.entry = None; under = browse.hours; }
+            K::Enter => return self.browse_enter(browse),
+            K::Escape => return self.leave_browse(),
+            // A task's status, as in the day view.
+            K::Space if browse.entry.is_some() && !self.entry_open && !self.notepad_modal() => {
+                self.follow_browse();
+                return self.day_key(key, mods);
+            }
+            _ => return Effect::default(),
+        }
+        if under {
+            self.browse = Some(browse.clone());
+            browse.entry = self.entry_at(browse.day, browse.minute);
+        }
+        self.browse = Some(browse);
+        self.follow_browse();
+        Effect::default()
+    }
+
+    /// Enter while going through the calendar: an entry opens at the left (as a click on it); a day is shown in the day
+    /// view, which gets the keyboard.
+    fn browse_enter(&mut self, browse: Browse) -> Effect {
+        match &browse.entry {
+            Some(entry) => {
+                let Some(index) = self.shown_entries.iter().position(|shown| shown.as_ref() == Some(entry)) else { return Effect::default() };
+                let effect = self.open_calendar_entry(index);
+                if effect.focus == Some(Pane::Entry) { self.browse = None; }
+                effect
+            }
+            None if self.entry_open || self.notepad_modal() => Effect::default(),
+            None => {
+                self.browse = None;
+                self.show_day(browse.day);
+                let out = self.with_pane(|pane, cx| pane.enter(cx));
+                self.pane_effect(out)
+            }
+        }
+    }
+
+    /// Strg+E in the calendar: from going through it to making an entry on the day there (the form opens, the calendar's
+    /// cursor in it as before), and back (what was chosen for a new entry is dropped).
+    fn toggle_calendar_mode(&mut self) -> Effect {
+        if let Some(browse) = self.browse.take() {
+            if !self.entry_open { let _ = self.open_entry(); }
+            let effect = self.open_options(Field::Day);
+            if let Some(Options::Calendar(cursor)) = &mut self.options { cursor.day = browse.day; cursor.hours = browse.hours; cursor.minute = browse.minute; cursor.anchor = None; }
+            if !matches!(self.options, Some(Options::Calendar(_))) { return effect; }
+            self.sync_options();
+            let text = self.refresh_text();
+            return Effect { focus: Some(Pane::Entry), search: Some(String::new()), ..text };
+        }
+        let Some(Options::Calendar(cursor)) = self.options else { return Effect::default() };
+        let _ = self.cancel_options();
+        if self.entry_open && !self.dirty() && self.editing.is_none() { let _ = self.close_entry(); }
+        self.browse = Some(Browse { day: cursor.day, entry: None, hours: cursor.hours, minute: cursor.minute });
+        if cursor.hours { let entry = self.entry_at(cursor.day, cursor.minute); if let Some(browse) = &mut self.browse { browse.entry = entry; } }
+        self.follow_browse();
+        Effect { focus: Some(Pane::Calendar), ..Effect::default() }
     }
 
     // ----- The day view -----
@@ -2414,7 +2727,7 @@ impl Form {
     pub fn with_pane<T>(&mut self, f: impl FnOnce(&mut DayPane, &mut day_pane::Ctx) -> T) -> T {
         let date = self.day_shown();
         let now = if self.fixed_clock { self.clock_ms } else { day_pane::Ctx::clock() };
-        let (view, features) = (self.view, self.preferences.features);
+        let (view, features) = (self.view, self.pane_features());
         let mut cx = day_pane::Ctx { store: self.journal.as_mut().map(|journal| &mut journal.store), snapshot: self.snapshot.as_mut(), date, today: self.today, language: self.language, now, view, features };
         f(&mut self.pane, &mut cx)
     }
@@ -2438,7 +2751,8 @@ impl Form {
     /// Esc that no field of the window took (the keyboard was on none): what Esc means where the window is.
     pub fn escape(&mut self) -> Effect {
         if self.menu.is_some() || self.pane.side.is_some() { return self.close_menu(); }
-        if self.notepad.is_none() && !self.entry_open && self.options.is_none() && self.search.is_empty() && self.pane.cursor.is_some() {
+        if self.browse.is_some() { return self.leave_browse(); }
+        if !self.notepad_modal() && !self.entry_open && self.options.is_none() && self.search.is_empty() && self.pane.cursor.is_some() {
             return self.day_key(day_pane::K::Escape, day_pane::Mods::default());
         }
         let effect = self.key(Key::Escape, Mods::default());
@@ -2447,7 +2761,7 @@ impl Form {
     }
 
     pub fn day_key(&mut self, key: day_pane::K, mods: day_pane::Mods) -> Effect {
-        if self.entry_open || self.notepad.is_some() { return Effect::default(); }
+        if self.entry_open || self.notepad_modal() { return Effect::default(); }
         let clear_search = mods.alt && !self.search.is_empty();
         if clear_search { self.search_edited(""); }
         self.status = None;
@@ -2471,7 +2785,9 @@ impl Form {
         }
         let out = self.with_pane(|pane, cx| pane.key(cx, key, mods));
         let effect = self.pane_effect(out);
-        Effect { search: clear_search.then(String::new), ..effect }
+        // An entry's shortcut while going through the calendar: the keyboard stays there.
+        let focus = if self.browse.is_some() && effect.focus == Some(Pane::Day) { Some(Pane::Calendar) } else { effect.focus };
+        Effect { search: clear_search.then(String::new), focus, ..effect }
     }
 
     /// The day view as drawn; the days it needs are read first.
@@ -2534,6 +2850,8 @@ impl Form {
     /// The days shown open: the ones clicked open, and the draft's day while an entry is made (not while marking).
     fn open_days(&self) -> BTreeSet<NaiveDate> {
         let mut open = self.cal_open.clone();
+        // The day gone through is open, so every entry on it stands on its own (no dots).
+        if let Some(browse) = &self.browse { open.insert(browse.day); }
         if self.entry_open && self.dirty() && self.mark.is_none() { open.insert(self.v.days.iter().next().copied().unwrap_or(self.today)); }
         open
     }
@@ -2542,8 +2860,8 @@ impl Form {
         let cursor = match self.options { Some(Options::Calendar(c)) => Some(c), _ => None };
         calendar::Input {
             today: self.today, now: self.now, top: self.cal_top, offset: self.cal_offset, items, open,
-            cursor: cursor.map(|c| c.day),
-            caret: cursor.filter(|c| c.hours).map(|c| c.minute),
+            cursor: cursor.map(|c| c.day).or(self.browse.as_ref().map(|b| b.day)),
+            caret: cursor.filter(|c| c.hours).map(|c| c.minute).or(self.browse.as_ref().filter(|b| b.hours).map(|b| b.minute)),
             selected: &self.cal_selected, language: self.language,
         }
     }
@@ -2553,6 +2871,7 @@ impl Form {
     /// The day the calendar should keep in view: the cursor, else where the draft is.
     fn cal_wanted(&self) -> Option<NaiveDate> {
         if let Some(Options::Calendar(c)) = self.options { return Some(c.day); }
+        if let Some(browse) = &self.browse { return Some(browse.day); }
         if self.entry_open && self.dirty() { return self.v.days.iter().next().copied().or(Some(self.today)); }
         None
     }
@@ -2613,9 +2932,9 @@ impl Form {
     /// when that left what is shown (but never while the mouse marks something).
     pub fn calendar_view(&mut self) -> CalendarView {
         // The day view's day, marked while the day view is what the left shows.
-        self.cal_selected = self.notepad.as_ref().map(|draft| draft.date).or(self.view_day.filter(|_| !self.entry_open)).into_iter().collect();
+        self.cal_selected = self.notepad.as_ref().filter(|_| self.notepad_modal()).map(|draft| draft.date).or(self.view_day.filter(|_| !self.entry_open)).into_iter().collect();
         // A week … year: its days are marked in the calendar.
-        if self.notepad.is_none() && !self.entry_open && self.view != crate::features::View::Day {
+        if !self.notepad_modal() && !self.entry_open && self.view != crate::features::View::Day {
             let (start, end) = self.view.bounds(self.day_shown());
             self.cal_selected = start.iter_days().take_while(|day| *day <= end).collect();
         }
@@ -2637,9 +2956,11 @@ impl Form {
         }
         let layout = calendar::layout(&self.cal_input(&items, &open), &m);
         self.shown_layout = layout.clone();
-        self.shown_entries = items.into_iter().map(|item| item.entry_id.map(|id| (item.first, id))).collect();
+        self.shown_entries = items.iter().map(|item| item.entry_id.clone().map(|id| (item.first, id))).collect();
+        self.shown_items = items;
         self.shown_metrics = m;
-        CalendarView { layout, focus: matches!(self.options, Some(Options::Calendar(_))), metrics: m }
+        let picked = self.browse.as_ref().and_then(|b| b.entry.as_ref()).and_then(|entry| self.shown_entries.iter().position(|shown| shown.as_ref() == Some(entry)));
+        CalendarView { layout, focus: matches!(self.options, Some(Options::Calendar(_))) || self.browse.is_some(), picked, metrics: m }
     }
 
     // ----- Reading the form -----
@@ -2785,7 +3106,7 @@ impl Form {
     pub fn view(&mut self) -> View {
         self.follow_template_day();
         let calendar = self.calendar_view();
-        let (day, side) = if self.notepad.is_some() {
+        let (day, side) = if self.notepad_modal() {
             (DayView::default(), None)
         } else {
             (self.day_view(), self.with_pane(|pane, cx| pane.side_view(cx)))
@@ -2834,11 +3155,11 @@ impl Form {
             panel, panel_note,
             summary: String::new(),
             calendar,
-            entry_open: self.entry_open && self.notepad.is_none(),
+            entry_open: self.entry_open && !self.notepad_modal(),
             day,
             side: self.month_panel().or(side),
             day_message,
-            commands: if self.notepad.is_some() { Vec::new() } else { self.commands() },
+            commands: if self.notepad_modal() { Vec::new() } else { self.commands() },
             searching: self.searching(),
             command_selected: self.command_selected,
             search_placeholder: match &self.template {
@@ -2850,6 +3171,9 @@ impl Form {
             title: self.v.title.clone(),
             title_hint: action_texts(self.language).search_title.to_string(),
             in_header: field.in_header(),
+            fill: self.fill.as_ref().map(|(pieces, _)| pieces.clone()).unwrap_or_default(),
+            fill_active: self.fill.as_ref().map(|(_, active)| *active),
+            fill_epoch: self.fill_epoch,
             title_error: field == Field::Title && self.row_error.is_some() || problem_field == Some(Field::Title),
             priority: self.v.priority,
             menu: self.menu_view(),
@@ -2861,7 +3185,9 @@ impl Form {
 
     /// Where the keyboard is, for the footer and the actions.
     pub fn context(&self) -> Context {
-        match &self.notepad {
+        if self.browse.is_some() { return Context::Calendar; }
+        // The notepad in a window of its own (docked) is not where the terminal's keyboard is.
+        match self.notepad.as_ref().filter(|_| self.notepad_modal()) {
             Some(draft) if draft.panel == 1 => Context::NotesList,
             Some(draft) if draft.editing => Context::NotesEdit,
             Some(_) => Context::NotesRead,
@@ -2878,14 +3204,22 @@ impl Form {
         if self.menu.is_none() { if let Some(out) = self.with_pane(|pane, cx| pane.ask_tag_delete(cx)) { return self.pane_effect(out); } }
         if self.menu.is_some() || self.pane.side.is_some() { return self.close_menu(); }
         // What is being written in the day view is written first; the actions are then about that entry.
-        if self.pane.edit.is_some() && !self.entry_open && self.notepad.is_none() {
+        if self.pane.edit.is_some() && !self.entry_open && !self.notepad_modal() {
             let _ = self.with_pane(|pane, cx| pane.key(cx, day_pane::K::Escape, day_pane::Mods::default()));
         }
-        let entry = match (&self.notepad, self.entry_open, &self.pane.cursor) {
-            (None, false, Some(crate::day_view::Item::Entry(id))) => Some(id.clone()),
+        let entry = match (self.notepad_modal(), self.entry_open, &self.pane.cursor) {
+            (false, false, Some(crate::day_view::Item::Entry(id))) => Some(id.clone()),
             _ => None,
         };
-        self.menu = Some(actions::Menu { entry, ..actions::Menu::default() });
+        let activity = match (self.notepad_modal(), self.entry_open, &self.pane.cursor) {
+            (false, false, Some(crate::day_view::Item::Activity(id))) => Some(id.clone()),
+            _ => None,
+        };
+        let value = match (self.notepad_modal(), self.entry_open, &self.pane.cursor) {
+            (false, false, Some(crate::day_view::Item::Value(id))) => Some(id.clone()),
+            _ => None,
+        };
+        self.menu = Some(actions::Menu { entry, activity, value, ..actions::Menu::default() });
         Effect { focus: Some(Pane::Menu), ..Effect::default() }
     }
 
@@ -2911,7 +3245,7 @@ impl Form {
     }
 
     fn home_pane(&self) -> Pane {
-        if self.notepad.is_some() { Pane::Notes } else if self.entry_open { Pane::Entry } else if !self.searching() && self.pane.cursor.is_some() { Pane::Day } else { Pane::Search }
+        if self.browse.is_some() { Pane::Calendar } else if self.notepad_modal() { Pane::Notes } else if self.entry_open { Pane::Entry } else if !self.searching() && self.pane.cursor.is_some() { Pane::Day } else { Pane::Search }
     }
 
     /// The search of the actions changed.
@@ -2948,7 +3282,7 @@ impl Form {
         if menu.app_menu {
             title = String::new();
             items.push(ActionItem::new(ActionId::Settings, 0, "settings", at.settings));
-        } else if let Some(draft) = &self.notepad {
+        } else if let Some(draft) = self.notepad.as_ref().filter(|_| self.notepad_modal()) {
             title = if draft.panel == 1 { at.notepad.to_string() } else if draft.title().is_empty() { notepad_texts(self.language).untitled.to_string() } else { draft.title().to_string() };
             if draft.panel == 1 {
                 items.push(ActionItem::new(ActionId::NotesNew, 0, "square-pen", at.notes_new));
@@ -2984,7 +3318,7 @@ impl Form {
             title = format!("{} #{name}", crate::texts::templates::EDITING[l]);
             let known = self.templates.find(name).is_some();
             items.push(ActionItem::new(ActionId::Save, 0, "circle-check", crate::texts::templates::SAVE[l]));
-            items.push(ActionItem::new(ActionId::Priority, 0, "flag", at.priority).on(self.v.priority));
+            items.push(ActionItem::new(ActionId::Priority, 0, "journal-priority", at.priority).on(self.v.priority));
             items.push(ActionItem::new(ActionId::Repeat, 0, "repeat", self.ft().labels[3]).value(self.shown_value(Field::Repeat)));
             items.push(ActionItem::new(ActionId::Description, 0, "text-align-start", at.description).value(self.v.description.lines().next().unwrap_or_default().to_string()));
             items.push(ActionItem::new(ActionId::Reminder, 0, "bell", at.reminder).value(self.shown_value(Field::Reminder)));
@@ -2995,7 +3329,7 @@ impl Form {
             title = if self.v.title.trim().is_empty() { at.new_entry.to_string() } else { self.v.title.clone() };
             items.push(ActionItem::new(ActionId::Save, 0, "circle-check", if self.editing_entry() { at.notes_save } else { at.save }));
             items.push(ActionItem::new(ActionId::SaveStay, 0, "circle-plus", if self.editing_entry() { at.edit_save_stay } else { at.save_stay }));
-            items.push(ActionItem::new(ActionId::Priority, 0, "flag", at.priority).on(self.v.priority));
+            items.push(ActionItem::new(ActionId::Priority, 0, "journal-priority", at.priority).on(self.v.priority));
             items.push(ActionItem::new(ActionId::Repeat, 0, "repeat", self.ft().labels[3]).value(self.shown_value(Field::Repeat)));
             if self.v.typ != Type::Note {
                 items.push(ActionItem::new(ActionId::Plan, 0, "calendar", self.ft().labels[Field::Plan.line()]).value(self.text_of(Field::Plan)));
@@ -3011,6 +3345,17 @@ impl Form {
             items.push(ActionItem::new(ActionId::Discard, 0, "x", at.discard));
             items.push(ActionItem::new(ActionId::Notebook, 1, "notebook-pen", at.notebook));
             items.push(ActionItem::new(ActionId::Settings, 1, "settings", at.settings));
+        } else if let Some((name, lines)) = menu.activity.as_deref().and_then(|id| self.with_pane(|pane, cx| pane.activity_actions(cx, id))) {
+            // On an activity: its note, tick, timer and time on top, the day's general actions under them.
+            title = name;
+            items.extend(lines.into_iter().map(|line| ActionItem { danger: line.danger, on: line.on,
+                ..ActionItem::new(ActionId::Activity(line.action), 0, line.icon, &line.label).value(line.value) }));
+            self.general_actions(&mut items);
+        } else if let Some((name, shown)) = menu.value.as_deref().and_then(|id| self.with_pane(|pane, cx| pane.value_name(cx, id))) {
+            // On a value (rating, scale): taking it away on top, the day's general actions under it.
+            title = name;
+            items.push(ActionItem { danger: true, ..ActionItem::new(ActionId::ValueReset, 0, "rotate-ccw", crate::texts::day_texts(self.language).value_reset).value(shown) });
+            self.general_actions(&mut items);
         } else {
             let entry = menu.entry.as_deref().and_then(|id| self.with_pane(|pane, cx| pane.entry_actions(cx, id)));
             title = match &entry { Some((name, _)) => name.clone(), None => crate::day_view::long_date(self.day_shown(), self.language) };
@@ -3024,22 +3369,26 @@ impl Form {
                 }
                 items.push(ActionItem { id: ActionId::Entry(line.action), section: 0, icon: line.icon, label: line.label, value: line.value, on: line.on, danger: line.danger, color: line.color });
             }
-            if general {
-                items.push(ActionItem::new(ActionId::NewTask, 1, "journal-task", at.new_task));
-                items.push(ActionItem::new(ActionId::NewEvent, 1, "journal-event", at.new_event));
-                items.push(ActionItem::new(ActionId::NewNote, 1, "journal-note", at.new_note));
-                if self.day_shown() != self.today { items.push(ActionItem::new(ActionId::Today, 1, "calendar-check", at.today)); }
-                items.push(ActionItem::new(ActionId::Notebook, 1, "notebook-pen", at.notebook));
-                items.push(ActionItem::new(ActionId::Undo, 1, "undo-2", at.undo));
-                items.push(ActionItem::new(ActionId::Redo, 1, "redo-2", at.redo));
-                items.push(ActionItem::new(ActionId::Settings, 1, "settings", at.settings));
-            }
+            if general { self.general_actions(&mut items); }
         }
         // Deleting is always last, so ↑ from the first line reaches it (the smallest way at the very bottom).
         let deleting = |id: ActionId| matches!(id, ActionId::Entry(day_pane::Action::Delete) | ActionId::DeleteScope(_) | ActionId::NoteDelete | ActionId::FolderDelete | ActionId::EntryDelete);
         items.sort_by_key(|item| deleting(item.id));
         for item in items.iter_mut().filter(|item| deleting(item.id)) { item.section = 2; }
         (title, actions::filter(items, &menu.query))
+    }
+
+    /// The day's general actions (new entries, today, notebook, undo, settings), in their own section.
+    fn general_actions(&self, items: &mut Vec<ActionItem>) {
+        let at = action_texts(self.language);
+        items.push(ActionItem::new(ActionId::NewTask, 1, "journal-task", at.new_task));
+        items.push(ActionItem::new(ActionId::NewEvent, 1, "journal-event", at.new_event));
+        items.push(ActionItem::new(ActionId::NewNote, 1, "journal-note", at.new_note));
+        if self.day_shown() != self.today { items.push(ActionItem::new(ActionId::Today, 1, "calendar-check", at.today)); }
+        items.push(ActionItem::new(ActionId::Notebook, 1, "notebook-pen", at.notebook));
+        items.push(ActionItem::new(ActionId::Undo, 1, "undo-2", at.undo));
+        items.push(ActionItem::new(ActionId::Redo, 1, "redo-2", at.redo));
+        items.push(ActionItem::new(ActionId::Settings, 1, "settings", at.settings));
     }
 
     fn menu_view(&mut self) -> Option<MenuView> {
@@ -3053,8 +3402,16 @@ impl Form {
     pub fn menu_choose(&mut self, index: usize) -> Effect {
         let (_, items) = self.menu_items();
         let Some(item) = items.get(index).cloned() else { return Effect::default() };
-        let entry = self.menu.as_ref().and_then(|menu| menu.entry.clone());
+        let (entry, activity, value) = self.menu.as_ref().map_or((None, None, None), |menu| (menu.entry.clone(), menu.activity.clone(), menu.value.clone()));
         self.menu = None;
+        if let (ActionId::Activity(action), Some(id)) = (item.id, activity) {
+            let out = self.with_pane(|pane, cx| pane.activity_action(cx, &id, action));
+            return self.pane_effect(out);
+        }
+        if let (ActionId::ValueReset, Some(id)) = (item.id, value) {
+            let out = self.with_pane(|pane, cx| pane.set_value(cx, &id, None));
+            return self.pane_effect(out);
+        }
         self.run(item.id, entry)
     }
 
@@ -3075,6 +3432,7 @@ impl Form {
             Context::NotesList => self.run(ActionId::NotesNew, None),
             Context::NotesRead => self.run(ActionId::NotesEdit, None),
             Context::NotesEdit => self.run(ActionId::NotesSave, None),
+            Context::Calendar => self.browse_key(day_pane::K::Enter, day_pane::Mods::default()),
         }
     }
 
@@ -3114,6 +3472,8 @@ impl Form {
                 let out = self.with_pane(|pane, cx| pane.act_on(cx, &id, action));
                 self.pane_effect(out)
             }
+            // Carried out in `menu_choose` (it knows the activity or the value).
+            ActionId::Activity(_) | ActionId::ValueReset => Effect::default(),
             ActionId::NewTask => { let out = self.with_pane(|pane, cx| pane.key(cx, day_pane::K::Char('a'), alt)); self.pane_effect(out) }
             ActionId::NewEvent => { let out = self.with_pane(|pane, cx| pane.key(cx, day_pane::K::Char('e'), alt)); self.pane_effect(out) }
             ActionId::NewNote => { let out = self.with_pane(|pane, cx| pane.key(cx, day_pane::K::Char('n'), alt)); self.pane_effect(out) }

@@ -123,6 +123,8 @@ pub enum SideView {
     /// The planning month and all confirmed target dates.
     Plan { cursor: PlanCursor, picked: BTreeSet<NaiveDate> },
     Description,
+    /// An activity's note of the day (`Side::entry` is then the activity's id), written in the popover (Strg+K → Notiz).
+    ActivityNote,
     /// A tag of the tag list is to be deleted (Alt+Entf or Strg+K on it): its id and name, asked first.
     TagDelete { tag: String, name: String },
 }
@@ -141,6 +143,15 @@ pub struct Side { pub entry: String, pub view: SideView, pub pick: usize }
 /// One action of an entry in the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action { Status, Kind, Priority, Tag, Time, Reminder, Icon, Description, Tomorrow, Plan, Jump, Delete }
+
+/// What Strg+K offers on an activity: its note (when it has one), its tick, the timer (start, pause, stop) and its time
+/// taken back (the minutes typed and the time the timer put into the calendar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityAction { Note, Done, Timer, Stop, Reset }
+
+/// A line of an activity's actions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityLine { pub action: ActivityAction, pub icon: &'static str, pub label: String, pub value: String, pub on: bool, pub danger: bool }
 
 /// The panel as drawn.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -403,6 +414,7 @@ impl DayPane {
         let tag_list = matches!(&self.side, Some(Side { view: SideView::Tags | SideView::TagDelete { .. }, .. }));
         if self.side.is_some() && mods.alt && self.edit.is_none() && !(tag_list && key == K::Delete) {
             if let Some(Side { view: SideView::Description, entry, .. }) = self.side.clone() { let text = self.side_text.clone(); let r = self.change(cx, |day, _| ops::set_description(day, &entry, &text)); if let Err(error) = r { self.message = Some((error, true)); } }
+            if let Some(Side { view: SideView::ActivityNote, entry, .. }) = self.side.clone() { let _ = self.save_activity_note(cx, &entry); }
             self.side = None;
             return self.alt_key(cx, key, mods);
         }
@@ -438,7 +450,7 @@ impl DayPane {
             // An activity: Space ticks, digits and Enter set its minutes, Enter starts or pauses the timer, Shift+Enter stops it.
             // A period's checklist: its tick and timer are today's (while today lies in it); its time is the days'.
             (K::Space, Some(Item::Activity(id))) => { let Some(date) = Self::activity_day(cx) else { return Out { focus: true, ..Out::default() } }; let r = self.change_period(cx, |data| ops::toggle_activity(data, &date, &id)); self.report(r) }
-            (K::Char(digit @ '0'..='9'), Some(Item::Activity(_))) if cx.view == View::Day => { self.typed.push(digit); Out { focus: true, ..Out::default() } }
+            (K::Char(digit @ '0'..='9'), Some(Item::Activity(id))) if cx.view == View::Day && Self::tracks_time(cx, &id) => { self.typed.push(digit); Out { focus: true, ..Out::default() } }
             (K::Enter, Some(Item::Activity(id))) if !self.typed.is_empty() => {
                 let minutes = self.typed.parse::<i64>().ok().map(|m| m.min(1440));
                 self.typed.clear();
@@ -446,9 +458,16 @@ impl DayPane {
                 let r = self.change_period(cx, |data| ops::set_minutes(data, &date, &id, minutes));
                 self.report(r)
             }
+            // Strg+Entf: the activity's time back (the minutes and what its timer put into the calendar).
+            (K::Delete, Some(Item::Activity(id))) if mods.ctrl && Self::tracks_time(cx, &id) => {
+                let Some(date) = Self::activity_day(cx) else { return Out { focus: true, ..Out::default() } };
+                self.reset_activity_time(cx, &date, &id)
+            }
             (K::Delete | K::Backspace, Some(Item::Activity(id))) if cx.view == View::Day => { self.typed.clear(); let date = cx.date.to_string(); let r = self.change_period(cx, |data| ops::set_minutes(data, &date, &id, None)); self.report(r) }
             (K::Enter, Some(Item::Activity(id))) => {
                 let Some(date) = Self::activity_day(cx) else { return Out { focus: true, ..Out::default() } };
+                // Without time (the app's „Zeit erfassen“ off) there is no timer: Enter ticks it, as Space.
+                if !Self::tracks_time(cx, &id) { let r = self.change_period(cx, |data| ops::toggle_activity(data, &date, &id)); return self.report(r); }
                 if mods.shift { self.stop_timer(cx, &date, &id) } else { self.toggle_timer(cx, &date, &id) }
             }
             (K::Enter, Some(Item::Timer(key))) => {
@@ -747,6 +766,11 @@ impl DayPane {
         self.plain_view(cx).rows.into_iter().find(|row| row.kind == RowKind::Dials)?.dials.into_iter().find(|dial| dial.item == Item::Value(id.to_string()))
     }
 
+    /// A value's name and what it is set to now ("Bewertung", "7"), for Strg+K.
+    pub fn value_name(&self, cx: &Ctx, id: &str) -> Option<(String, String)> {
+        self.dial(cx, id).map(|dial| (dial.label, dial.value))
+    }
+
     pub fn set_value(&mut self, cx: &mut Ctx, id: &str, value: Option<i64>) -> Out {
         let Some(dial) = self.dial(cx, id) else { return Out::default() };
         let value = value.map(|v| v.clamp(dial.min, dial.max));
@@ -835,6 +859,96 @@ impl DayPane {
         self.report(r)
     }
 
+    /// Whether the activity takes time (the app's „Zeit erfassen“; on unless switched off).
+    fn tracks_time(cx: &Ctx, id: &str) -> bool { Self::definition(cx, id).is_none_or(|d| d.track_time != Some(false)) }
+
+    /// The activity's record of the day its tick belongs to.
+    fn activity_record(cx: &Ctx, date: &str, id: &str) -> Option<day_view::ActivityRecord> {
+        cx.snapshot.as_ref()?.period.days.get(date)?.items.get(id).cloned()
+    }
+
+    /// Strg+K on an activity: its name and its lines – the note (when it has one), the tick, and with time the timer
+    /// (start or resume / pause, stop while there is one) and taking its time back.
+    pub fn activity_actions(&self, cx: &Ctx, id: &str) -> Option<(String, Vec<ActivityLine>)> {
+        let definition = Self::definition(cx, id)?;
+        let date = Self::activity_day(cx)?;
+        let dt = day_texts(cx.language);
+        let record = Self::activity_record(cx, &date, id).unwrap_or_default();
+        let line = |action, icon, label: &str| ActivityLine { action, icon, label: label.to_string(), value: String::new(), on: false, danger: false };
+        let mut lines = Vec::new();
+        if definition.text_field == Some(true) {
+            let first = record.text.as_deref().unwrap_or_default().lines().next().unwrap_or_default().to_string();
+            lines.push(ActivityLine { value: first, ..line(ActivityAction::Note, "text-quote", dt.activity_note) });
+        }
+        lines.push(ActivityLine { on: record.done, ..line(ActivityAction::Done, "circle-check", dt.activity_done) });
+        if definition.track_time != Some(false) {
+            let timer = cx.store.as_ref().and_then(|store| store.activity_timers().ok()).and_then(|t| t.get(&journal_core::timers::timer_key(&date, id)).cloned());
+            let running = timer.as_ref().is_some_and(|t| t.running());
+            let label = if running { dt.activity_pause } else if timer.is_some() { dt.activity_resume } else { dt.activity_start };
+            lines.push(line(ActivityAction::Timer, if running { "pause" } else { "play" }, label));
+            if timer.is_some() { lines.push(line(ActivityAction::Stop, "square", dt.activity_stop)); }
+            lines.push(ActivityLine { danger: true, ..line(ActivityAction::Reset, "rotate-ccw", dt.activity_reset) });
+        }
+        Some((definition.name, lines))
+    }
+
+    /// One of an activity's actions (Strg+K).
+    pub fn activity_action(&mut self, cx: &mut Ctx, id: &str, action: ActivityAction) -> Out {
+        self.cursor = Some(Item::Activity(id.to_string()));
+        let Some(date) = Self::activity_day(cx) else { return Out { focus: true, ..Out::default() } };
+        match action {
+            ActivityAction::Note => {
+                self.side_text = Self::activity_record(cx, &date, id).and_then(|r| r.text).unwrap_or_default();
+                self.side = Some(Side { entry: id.to_string(), view: SideView::ActivityNote, pick: 0 });
+                Out { side_text: Some(self.side_text.clone()), ..Out::default() }
+            }
+            ActivityAction::Done => { let r = self.change_period(cx, |data| ops::toggle_activity(data, &date, id)); self.report(r) }
+            ActivityAction::Timer => self.toggle_timer(cx, &date, id),
+            ActivityAction::Stop => self.stop_timer(cx, &date, id),
+            ActivityAction::Reset => self.reset_activity_time(cx, &date, id),
+        }
+    }
+
+    /// The note written in the popover is kept (Esc, Enter or leaving it).
+    fn save_activity_note(&mut self, cx: &mut Ctx, id: &str) -> Out {
+        let Some(date) = Self::activity_day(cx) else { return Out::default() };
+        let text = self.side_text.clone();
+        let r = self.change_period(cx, |data| ops::set_activity_text(data, &date, id, &text));
+        self.side = None;
+        self.report(r)
+    }
+
+    /// The activity's time of `date` is taken back: a timer is stopped, the time it put into the calendar (on that day and
+    /// the next, where a session ran past midnight) is deleted, and the minutes typed go.
+    fn reset_activity_time(&mut self, cx: &mut Ctx, date: &str, id: &str) -> Out {
+        let has_timer = cx.store.as_ref().and_then(|store| store.activity_timers().ok()).is_some_and(|t| t.contains_key(&journal_core::timers::timer_key(date, id)));
+        if has_timer { let _ = self.stop_timer(cx, date, id); }
+        let language = cx.language;
+        let result = (|| -> Result<(), String> {
+            let store = cx.store.as_deref_mut().ok_or_else(|| texts(language).read_only.to_string())?;
+            let data: serde_json::Value = serde_json::from_str(&store.period_data().map_err(|e| e.to_string())?).unwrap_or_default();
+            let tag = data["definitions"].as_array().and_then(|list| list.iter().find(|d| d["id"].as_str() == Some(id)))
+                .and_then(|d| d["calendarTagId"].as_str()).map(str::to_string);
+            let mut touched = Vec::new();
+            if let (Some(tag), Ok(day)) = (tag, NaiveDate::parse_from_str(date, "%Y-%m-%d")) {
+                // What the timer wrote: its own uid, the activity's tag, and the day it belongs to (in either language).
+                let marks: Vec<String> = [Language::De, Language::En].iter().map(|l| format!("{} · {date}", day_texts(*l).timer_description)).collect();
+                for on in [day, repeat::shift(day, 1)] {
+                    let mut loaded = store.load(&on.to_string()).map_err(|e| e.to_string())?;
+                    let before = loaded.entries.len();
+                    loaded.entries.retain(|entry| !(entry.calendar_uid.as_deref().is_some_and(|uid| uid.starts_with("activity-time:"))
+                        && entry.tag.as_deref() == Some(tag.as_str()) && marks.iter().any(|mark| entry.description.lines().next() == Some(mark.as_str()))));
+                    if loaded.entries.len() != before { store.save(loaded).map_err(|e| e.to_string())?; touched.push(on); }
+                }
+            }
+            if let Some(snapshot) = cx.snapshot.as_deref_mut() { let _ = snapshot.reload_days(store, &touched); }
+            Ok(())
+        })();
+        if let Err(error) = result { self.message = Some((error, true)); return Out { focus: true, ..Out::default() }; }
+        let r = self.change_period(cx, |data| ops::set_minutes(data, date, id, None));
+        self.report(r)
+    }
+
     // ----- The mouse on a line -----
 
     /// A click on a line: `part` 0 its text (chosen, and written in for entries and the title), 1 its symbol (an entry's
@@ -854,7 +968,7 @@ impl DayPane {
             (Item::PeriodEntry(id), 1) => { let key = Self::period_key(cx); let r = self.change_period(cx, |data| ops::toggle_period_done(data, &key, &id)); self.report(r) }
             (Item::PeriodEntry(id), 0) => self.start_edit(cx, EditTarget::PeriodEntry(id)),
             (Item::Activity(id), 1) => self.toggle_activity(cx, &id),
-            (Item::Activity(id), 2 | 3) => {
+            (Item::Activity(id), 2 | 3) if Self::tracks_time(cx, &id) => {
                 let Some(date) = Self::activity_day(cx) else { return Out { focus: true, ..Out::default() } };
                 if part == 3 { self.stop_timer(cx, &date, &id) } else { self.toggle_timer(cx, &date, &id) }
             }
@@ -1003,11 +1117,16 @@ impl DayPane {
 
     fn back(&mut self) -> Out {
         if let Some(Side { view: SideView::TagDelete { .. }, .. }) = &self.side { return self.tags_again(); }
+        if let Some(Side { view: SideView::ActivityNote, .. }) = &self.side { return self.close_side(); }
         match &mut self.side { Some(side) if side.view != SideView::Actions => { side.view = SideView::Actions; side.pick = 0; Out { focus: true, ..Out::default() } } _ => self.close_side() }
     }
 
     fn side_key(&mut self, cx: &mut Ctx, key: K, mods: Mods) -> Out {
         let Some(side) = self.side.clone() else { return Out::default() };
+        // An activity's note: Esc or Enter keeps it; the other keys write it (the field has them).
+        if side.view == SideView::ActivityNote {
+            return if matches!(key, K::Escape | K::Enter) { self.save_activity_note(cx, &side.entry) } else { Out::default() };
+        }
         let Some(entry) = Self::entry(cx, &side.entry) else { self.side = None; return Out { focus: true, ..Out::default() } };
         let id = side.entry.clone();
         // Backspace is a step back too (the description is written, there it deletes).
@@ -1076,7 +1195,7 @@ impl DayPane {
                     _ => Out::default(),
                 }
             }
-            SideView::Description => Out::default(),
+            SideView::Description | SideView::ActivityNote => Out::default(),
             SideView::Time { minutes, on_minutes, mut typed } => {
                 let value = minutes.unwrap_or(((cx_hour(cx) + 1) % 24) * 60);
                 let set = |this: &mut Self, minutes: Option<u32>, on_minutes: bool, typed: String| { if let Some(side) = &mut this.side { side.view = SideView::Time { minutes, on_minutes, typed }; } Out { focus: true, ..Out::default() } };
@@ -1242,6 +1361,11 @@ impl DayPane {
     /// The panel as drawn.
     pub fn side_view(&self, cx: &Ctx) -> Option<SidePanel> {
         let side = self.side.as_ref()?;
+        if side.view == SideView::ActivityNote {
+            let (dt, definition) = (day_texts(cx.language), Self::definition(cx, &side.entry)?);
+            return Some(SidePanel { kind: 6, title: definition.name, heading: dt.activity_note.into(), heading_icon: "text-quote",
+                text: self.side_text.clone(), placeholder: dt.activity_note_placeholder.into(), ..SidePanel::default() });
+        }
         let entry = Self::entry(cx, &side.entry)?;
         let (dt, ft) = (day_texts(cx.language), form_texts(cx.language));
         let mut panel = SidePanel { title: if entry.text.trim().is_empty() { dt.untitled.into() } else { entry.text.clone() }, ..SidePanel::default() };
@@ -1286,7 +1410,7 @@ impl DayPane {
                 panel.rows = self.icons_found().into_iter().enumerate().map(|(i, name)| SideRow { icon: name.into(), label: name.into(), selected: side.pick == i, on: entry.icon.as_deref() == Some(name), ..SideRow::default() }).collect();
                 if self.more_icons() { panel.rows.push(SideRow { icon: "ellipsis".into(), label: dt.icon_more.into(), selected: side.pick == panel.rows.len(), ..SideRow::default() }); }
             }
-            SideView::Description => {
+            SideView::Description | SideView::ActivityNote => {
                 panel.kind = 6; panel.heading = dt.description.into(); panel.heading_icon = "text-quote"; panel.text = self.side_text.clone(); panel.placeholder = dt.description_placeholder.into();
             }
             SideView::Time { minutes, on_minutes, .. } => {

@@ -44,8 +44,8 @@ export component InkPicker inherits Rectangle {
     property<int> hover:-1;
     width:columns*cell + 2*Theme.popover-padding;
     height:header.height + ceil(custom/columns)*cell + Theme.side-row-height + 2*Theme.popover-padding;
-    background:Theme.popover-background;border-color:Theme.popover-border;border-width:Theme.border-width;border-radius:Theme.popover-radius;
-    drop-shadow-color:Theme.popover-shadow;drop-shadow-blur:Theme.popover-shadow-blur;
+    background:Theme.popover-background;border-color:Theme.popover-border;border-width:Theme.popover-border-width;border-radius:Theme.popover-radius;
+    drop-shadow-color:Theme.popover-shadow;drop-shadow-blur:Theme.popover-shadow-blur;drop-shadow-offset-x:Theme.popover-shadow-x;drop-shadow-offset-y:Theme.flat-shadow-y;
     TouchArea {}
     header := HorizontalLayout {
         x:Theme.popover-padding;y:0px;width:parent.width - 2*self.x;height:Theme.row-height;spacing:Theme.gap;

@@ -1,0 +1,111 @@
+// The journal look's small flourishes and its keys (only drawn while `Theme.journal`). Nothing here takes the mouse or
+// the keyboard; the parts that are clicked keep their own TouchArea.
+import { Theme } from "theme.slint";
+
+// A very faint violet glow (journal-look.css `--blots`, here a soft gradient that fades out long before its edge).
+// Placed by its centre; the window clips what lies outside.
+export component Blot inherits Rectangle {
+    in property <length> size;
+    in property <length> cx;
+    in property <length> cy;
+    x: self.cx - self.size / 2; y: self.cy - self.size / 2; width: self.size; height: self.size;
+    border-radius: self.size / 2;
+    background: @radial-gradient(circle, Theme.blot 0%, Theme.blot.transparentize(0.55) 30%, Theme.blot.transparentize(1) 68%);
+}
+
+// A circle of the flower, in the drawing's units (`u`), relative to the flower's box.
+component Dot inherits Rectangle {
+    in property <float> u;
+    in property <float> cx;
+    in property <float> cy;
+    in property <float> r;
+    x: (self.cx - self.r) * self.u * 1px; y: (self.cy - self.r) * self.u * 1px;
+    width: 2 * self.r * self.u * 1px; height: self.width;
+    border-radius: self.width / 2;
+}
+
+// The flower of the Journal app's date poster (NebulaDesk.tsx `PosterStickers`): five pink petals with a yellow heart,
+// each with an ink line, cut out with a white edge on light paper. Drawn in 56 units round its heart.
+export component Flower inherits Rectangle {
+    width: Theme.flower-size; height: self.width;
+    property <float> u: self.width / 1px / 56;
+    property <length> line: max(1px, 2 * self.u * 1px);
+    property <float> edge: 4.5;  // half the app's 9 unit cut stroke
+    for p in [{x: 28, y: 15}, {x: 40.4, y: 24}, {x: 35.6, y: 38.5}, {x: 20.4, y: 38.5}, {x: 15.6, y: 24}]: Dot {
+        u: root.u; cx: p.x; cy: p.y; r: 11 + root.edge; background: Theme.flourish-edge;
+        drop-shadow-color: Theme.flourish-shade; drop-shadow-offset-x: 2 * root.u * 1px; drop-shadow-offset-y: 3 * root.u * 1px;
+    }
+    for p in [{x: 28, y: 15}, {x: 40.4, y: 24}, {x: 35.6, y: 38.5}, {x: 20.4, y: 38.5}, {x: 15.6, y: 24}]: Dot {
+        u: root.u; cx: p.x; cy: p.y; r: 11; background: Theme.pink; border-width: root.line; border-color: Theme.flourish-line;
+    }
+    Dot { u: root.u; cx: 28; cy: 28; r: 8; background: Theme.flourish-heart; border-width: root.line; border-color: Theme.flourish-line; }
+}
+
+// The star of the same poster: mint with an ink line, cut out with a white edge on light paper (its 52 units round it).
+export component Star inherits Rectangle {
+    width: Theme.star-size; height: self.width;
+    property <float> u: self.width / 1px / 52;
+    Path {
+        width: root.width; height: root.height; viewbox-x: 60; viewbox-y: 54; viewbox-width: 52; viewbox-height: 52;
+        commands: "M 86 60 L 91.9 73.9 L 106.9 75.2 L 95.5 85.1 L 98.9 99.8 L 86 92 L 73.1 99.8 L 76.5 85.1 L 65.1 75.2 L 80.1 73.9 Z";
+        fill: Theme.flourish-edge; stroke: Theme.flourish-edge; stroke-width: 9 * root.u * 1px;
+    }
+    Path {
+        width: root.width; height: root.height; viewbox-x: 60; viewbox-y: 54; viewbox-width: 52; viewbox-height: 52;
+        commands: "M 86 60 L 91.9 73.9 L 106.9 75.2 L 95.5 85.1 L 98.9 99.8 L 86 92 L 73.1 99.8 L 76.5 85.1 L 65.1 75.2 L 80.1 73.9 Z";
+        fill: Theme.mint; stroke: Theme.flourish-line; stroke-width: max(1px, 2 * root.u * 1px);
+    }
+}
+
+// A key of the journal look behind a clickable part (journal-look.css `--key`): put it first in the part. Without a size
+// of its own it fills the part: the light backing takes the whole part, the face lies `Theme.key-edge` inside it.
+// `kind`: 0 a plain key, 1 chosen (violet), 2 back to today (pink). Under the pointer its colour grows stronger (plain:
+// mint), as the app's keys; pressing changes nothing. The face is rounded as a pill (at most `Theme.key-radius`); its
+// light top and dark bottom are rounded layers of their own, so no corner sticks out.
+export component KeyFace inherits Rectangle {
+    in property <int> kind;
+    in property <bool> hovered;
+    // A round key (the day's arrows).
+    in property <bool> round;
+    property <color> face: root.kind == 1 ? (root.hovered ? Theme.key-chosen-hover : Theme.key-chosen)
+        : root.kind == 2 ? (root.hovered ? Theme.key-today-hover : Theme.key-today)
+        : (root.hovered ? Theme.key-face-hover : Theme.key-face);
+    property <length> face-height: root.height - 2 * Theme.key-edge;
+    property <length> corner: root.round ? self.face-height / 2 : min(Theme.key-radius, self.face-height / 2);
+    animate face { duration: Theme.hover-time; }
+    Rectangle {
+        border-radius: root.corner + Theme.key-edge; background: Theme.key-backdrop;
+        border-width: 0.5px; border-color: Theme.key-rim;
+        drop-shadow-color: Theme.key-shade; drop-shadow-offset-x: 1px; drop-shadow-offset-y: 2px;
+    }
+    // The dark bottom, the light top over it, the face over both.
+    Rectangle {
+        x: Theme.key-edge; y: Theme.key-edge; width: root.width - 2 * Theme.key-edge; height: root.face-height;
+        border-radius: root.corner; background: root.face.darker(Theme.key-dark-amount);
+    }
+    Rectangle {
+        x: Theme.key-edge; y: Theme.key-edge; width: root.width - 2 * Theme.key-edge; height: root.face-height - Theme.key-dark-band;
+        border-radius: root.corner; background: root.face.brighter(Theme.key-light-amount);
+    }
+    Rectangle {
+        x: Theme.key-edge; y: Theme.key-edge + Theme.key-light-band; width: root.width - 2 * Theme.key-edge;
+        height: root.face-height - Theme.key-light-band - Theme.key-dark-band;
+        border-radius: max(0px, root.corner - Theme.key-light-band / 2); background: root.face;
+    }
+}
+
+// Washi tape (journal-look.css `.board-card::after`): a tilted see-through strip with diagonal stripes, in `tint`.
+// Drawn in its own 52 × 22.24 units, shown as large as it is placed.
+export component Tape inherits Rectangle {
+    in property <color> tint;
+    Path {
+        width: root.width; height: root.height; viewbox-width: 52; viewbox-height: 22.24;
+        fill: root.tint.with-alpha(0.55 * Theme.tape-opacity);
+        commands: "M 0 0 L 52 6.24 L 52 22.24 L 0 16 Z";
+    }
+    Path {
+        width: root.width; height: root.height; viewbox-width: 52; viewbox-height: 22.24;
+        fill: root.tint.with-alpha(0.8 * Theme.tape-opacity);
+        commands: "M 0 10 L 6 16.72 L 0 16 Z M 0 0 L 2 0.24 L 18 18.16 L 12 17.44 L 0 4 Z M 8 0.96 L 14 1.68 L 30 19.6 L 24 18.88 Z M 20 2.4 L 26 3.12 L 42 21.04 L 36 20.32 Z M 32 3.84 L 38 4.56 L 52 20.24 L 52 22.24 L 48 21.76 Z M 44 5.28 L 50 6 L 52 8.24 L 52 14.24 Z";
+    }
+}

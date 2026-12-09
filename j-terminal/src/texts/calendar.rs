@@ -1,0 +1,7 @@
+//! German and English copy for going through the calendar (F6).
+pub use super::settings::{tr, Text};
+
+pub const BROWSE: Text = ["Kalender durchgehen", "Browse the calendar"];
+pub const OPEN: Text = ["Öffnen", "Open"];
+pub const SHOW_DAY: Text = ["Tag zeigen", "Show day"];
+pub const CREATE: Text = ["Erstellen", "Create"];

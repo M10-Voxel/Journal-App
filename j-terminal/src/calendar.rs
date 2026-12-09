@@ -348,7 +348,8 @@ pub fn scroll(input: &Input, m: &Metrics, delta: f32) -> (NaiveDate, f32) {
 
 /// The marks of the hours: as many as fit, every 3 hours when all 24 are shown, down to every quarter hour.
 fn ticks(m: &Metrics) -> Vec<Tick> {
-    let step = [15u32, 30, 60, 120, 180, 360].into_iter().find(|step| *step as f32 * m.scale() >= 60.0).unwrap_or(360);
+    // So narrow that not even noon has room: no marks in between.
+    let step = [15u32, 30, 60, 120, 180, 360, 720].into_iter().find(|step| *step as f32 * m.scale() >= 60.0).unwrap_or(1440);
     let first = (m.pan as u32).div_ceil(step) * step;
     (0..).map(|n| first + n * step).take_while(|minute| *minute as f32 <= m.pan + m.span() && *minute <= 1440)
         .filter(|minute| *minute > 0 && *minute < 1440 || m.zoom > 1.0)

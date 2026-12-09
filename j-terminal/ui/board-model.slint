@@ -87,6 +87,10 @@ export global BoardUi {
     in-out property <[BoardTool]> tools;
     in-out property <bool> can-back;
     in-out property <image> back-icon;
+    // The top line: back (out of the board) and the day or period before and after, as in the terminal's top line.
+    in-out property <image> head-back-icon;
+    in-out property <image> prev-icon;
+    in-out property <image> next-icon;
     in-out property <string> group-label;
     in-out property <bool> move-group;
     callback viewport(string);
@@ -117,6 +121,11 @@ export global BoardUi {
     }
     in-out property <int> option-index;
     in-out property <string> prompt;
+    // The prompt's own name ("group-name", "rename" …), not its label.
+    in-out property <string> prompt-kind;
+    // The group whose name is written right in its label on the board (no card for it); -1 none.
+    out property <int> naming-group: self.prompt-kind == "group-name" && self.selected >= 0 && self.selected < self.tiles.length
+        ? self.tiles[self.selected].group : -1;
     in-out property <bool> title-focus;
     in-out property <string> copy-value;
     in-out property <int> copy-request;

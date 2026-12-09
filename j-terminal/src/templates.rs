@@ -2,8 +2,9 @@
 //! everything of an entry except its day: the type, the title, the times, the repetition, the tag, the reminder, the icon,
 //! the description and the importance. They live in a file of J-TerminaL beside its settings, not in the journal.
 //!
-//! The title may have gaps, written as `...` (or `…`): "Vorlesung ... Uni". Opening the template selects the first
-//! gap, so typing fills it; Tab goes to the next one. Gaps left open fall out when the entry is created.
+//! The title may have gaps, written as `...` (or `…`), with a hint in brackets right after: "Vorlesung ...[Fach] Uni".
+//! Opening the template shows each gap as a field of its own in the title (the hint grey while it is empty); typing fills
+//! it, Tab goes to the next one. Gaps left open fall out when the entry is created.
 use std::{fs, io, ops::Range, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use crate::engine::parse::fold;
@@ -99,9 +100,12 @@ pub fn gaps(title: &str) -> Vec<Range<usize>> {
     while at < title.len() {
         let rest = &title[at..];
         if let Some(gap) = GAPS.iter().find(|gap| rest.starts_with(**gap)) {
-            // A longer run of dots is one gap.
+            // A longer run of dots is one gap; a hint in brackets right after belongs to it.
             let mut end = at + gap.len();
             while title[end..].starts_with('.') || title[end..].starts_with('…') { end += title[end..].chars().next().map_or(1, char::len_utf8); }
+            if title[end..].starts_with('[') {
+                if let Some(close) = title[end..].find(']') { end += close + 1; }
+            }
             out.push(at..end);
             at = end;
         } else {
@@ -111,9 +115,43 @@ pub fn gaps(title: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The first gap after `after` (a byte offset; none: the first of all).
-pub fn next_gap(title: &str, after: Option<usize>) -> Option<Range<usize>> {
-    gaps(title).into_iter().find(|gap| after.map_or(true, |after| gap.start > after))
+/// A part of a title with gaps: its words, or a gap (its hint, and what is written into it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece { Text(String), Gap { hint: String, value: String } }
+
+/// The hint of a gap as written ("...[Name]" → "Name", "..." → "").
+fn hint(gap: &str) -> String {
+    gap.find('[').map_or_else(String::new, |open| gap[open + 1..gap.len() - 1].trim().to_string())
+}
+
+/// The title as its words and its gaps (all empty); none without gaps.
+pub fn pieces(title: &str) -> Option<Vec<Piece>> {
+    let found = gaps(title);
+    if found.is_empty() { return None; }
+    let mut out = Vec::new();
+    let mut last = 0;
+    for gap in found {
+        if gap.start > last { out.push(Piece::Text(title[last..gap.start].to_string())); }
+        out.push(Piece::Gap { hint: hint(&title[gap.clone()]), value: String::new() });
+        last = gap.end;
+    }
+    if last < title.len() { out.push(Piece::Text(title[last..].to_string())); }
+    Some(out)
+}
+
+/// At most this many gaps are fields of their own (a title with more is written as it is).
+pub const MAX_GAPS: usize = 6;
+
+pub fn gap_count(pieces: &[Piece]) -> usize { pieces.iter().filter(|piece| matches!(piece, Piece::Gap { .. })).count() }
+
+/// The title again: a gap filled gives its words; one left empty stays a gap (with its hint), to fall out later.
+pub fn compose(pieces: &[Piece]) -> String {
+    pieces.iter().map(|piece| match piece {
+        Piece::Text(text) => text.clone(),
+        Piece::Gap { value, .. } if !value.trim().is_empty() => value.trim().to_string(),
+        Piece::Gap { hint, .. } if hint.is_empty() => "...".to_string(),
+        Piece::Gap { hint, .. } => format!("...[{hint}]"),
+    }).collect()
 }
 
 /// The title with the gaps left open taken out.
@@ -138,11 +176,23 @@ mod tests {
         assert_eq!(gaps("Vorlesung ... Uni"), vec![10..13]);
         assert_eq!(gaps("... trifft …, um ...."), vec![0..3, 11..14, 19..23]);
         assert_eq!(gaps("Ohne Lücke"), Vec::<Range<usize>>::new());
-        assert_eq!(next_gap("a ... b ... c", None), Some(2..5));
-        assert_eq!(next_gap("a ... b ... c", Some(2)), Some(8..11));
-        assert_eq!(next_gap("a ... b ... c", Some(8)), None);
-        // Filling the first gap moves the second; it still comes after where the first began.
-        assert_eq!(next_gap("a Anna b ... c", Some(2)), Some(9..12));
+    }
+
+    #[test]
+    fn a_gap_may_carry_a_hint() {
+        assert_eq!(gaps("Vorlesung ...[Fach] Uni"), vec![10..19]);
+        assert_eq!(gaps("Offen ...[ohne Ende"), vec![6..9], "Without its closing bracket it is no hint.");
+        assert_eq!(pieces("Treffen mit ...[Name] in ..."), Some(vec![
+            Piece::Text("Treffen mit ".into()), Piece::Gap { hint: "Name".into(), value: String::new() },
+            Piece::Text(" in ".into()), Piece::Gap { hint: String::new(), value: String::new() },
+        ]));
+        assert_eq!(pieces("Ohne"), None);
+        let mut filled = pieces("Treffen mit ...[Name] in ...").unwrap();
+        filled[1] = Piece::Gap { hint: "Name".into(), value: "Anna ".into() };
+        assert_eq!(compose(&filled), "Treffen mit Anna in ...");
+        assert_eq!(without_gaps(&compose(&filled)), "Treffen mit Anna in");
+        assert_eq!(without_gaps("Vorlesung ...[Fach] Uni"), "Vorlesung Uni");
+        assert_eq!(compose(&pieces("Vorlesung ...[Fach] Uni").unwrap()), "Vorlesung ...[Fach] Uni", "Untouched, it stays as written.");
     }
 
     #[test]

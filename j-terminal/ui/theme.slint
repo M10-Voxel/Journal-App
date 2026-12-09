@@ -1,10 +1,25 @@
-// The one design of J-TerminaL, after Raycast: a calm neutral surface (slightly see-through over a strong blur when
-// Windows offers it), grey selections instead of coloured ones, borderless large inputs, a slim footer with key caps
-// and the actions behind Strg+K. Blue is kept for what must stay visible: today, the week and month lines of the
-// calendar, the keyboard's place in it and selected text. Every colour, spacing and font lives here; components only
-// read `Theme`.
+// The designs of J-TerminaL (`look`, F1 → Allgemein → Aussehen; only the terminal as a window takes another, docked
+// and the other windows stay with the first):
 //
-// The fonts are the app's own (IBM Plex Sans for the interface, Lilex for what is written; SIL OFL, assets/fonts).
+//   0 Raycast   a calm neutral surface (slightly see-through over a strong blur when Windows offers it), grey selections
+//               instead of coloured ones, borderless large inputs, a slim footer with key caps and the actions behind
+//               Strg+K. Blue is kept for what must stay visible: today, the week and month lines of the calendar, the
+//               keyboard's place in it and selected text.
+//   1 Journal   the Journal app's journal look (journal-look.css, palette `lavender` in colors.ts): lavender paper, violet
+//               ink, pink and mint stickers; handwriting (Mali) for headings and keys, a round face (Nunito) for the rest;
+//               cards with an ink line and a hard offset shadow, the calendar on squared paper. Opaque, no glass.
+//   2 Journal at night: the same on paper darker than the app's `lavender-night` (near black violet), pale lilac ink,
+//               no pale edges: lines and cards stay dark.
+//
+// Every colour, spacing and font lives here; components only read `Theme`.
+//
+// The fonts are the app's own (IBM Plex Sans for the interface, Lilex for what is written; Mali and Nunito for the
+// journal look; SIL OFL, assets/fonts).
+import "../assets/fonts/Mali-500.ttf";
+import "../assets/fonts/Mali-700.ttf";
+import "../assets/fonts/Nunito-400.ttf";
+import "../assets/fonts/Nunito-600.ttf";
+import "../assets/fonts/Nunito-700.ttf";
 import "../assets/fonts/IBMPlexSans-400.ttf";
 import "../assets/fonts/IBMPlexSans-500.ttf";
 import "../assets/fonts/IBMPlexSans-600.ttf";
@@ -16,53 +31,145 @@ import "../assets/fonts/Lilex-500.ttf";
 import "../assets/fonts/Lilex-700.ttf";
 
 export global Theme {
+    // ── Sharp icons ──
+    // The window's physical pixels per logical pixel (set by the program for each window). Icon sizes snap to whole
+    // physical pixels with it: their masks, drawn for exactly that many pixels, are then shown 1:1 – sharp at 100 %,
+    // 125 %, 150 %, 175 % or 200 % alike, never stretched by a fraction of a pixel.
+    in-out property <float> pixel-scale: 1;
+    pure function crisp(size: length) -> length { Math.max(1, Math.round(size / 1px * pixel-scale)) * 1px / pixel-scale }
+
+    // ── The design (see above): set by the program for the terminal's window, 0 everywhere else ──
+    in-out property <int> look: 0;
+    out property <bool> journal: look == 1 || look == 2;
+    // A colour in each design: Raycast, Journal, Journal at night.
+    pure function pick(raycast: color, paper: color, night: color) -> color {
+        return look == 1 ? paper : look == 2 ? night : raycast;
+    }
+    // A length in Raycast and in both journal designs.
+    pure function size(raycast: length, sticker: length) -> length { return journal ? sticker : raycast; }
+
     // ── The palette ──
-    out property <color> background: #1c1c1e;      // the surface
+    out property <color> background: pick(#1c1c1e, #f5f2fb, #15111f);      // the surface
     // The tint over the blur behind the window (only where Windows draws one): a little darker than the surface and
     // nearly opaque, so the launcher and the calendar's time grid stay readable even before bright windows.
-    out property <color> glass-background: #161618;
+    out property <color> glass-background: pick(#161618, #f5f2fb, #15111f);
     out property <float> surface-alpha: 0.9;
-    out property <color> ground: #000000;          // text on a light fill
-    out property <color> inset: #ffffff08;
-    out property <color> raised: #ffffff0d;        // a card on the surface
-    out property <color> hover: #ffffff0d;
-    out property <color> selected: #ffffff1a;
-    out property <color> border: #38363a;         // the window's outline, shared with DWM's opaque border
-    out property <color> edge: #ffffff1a;
-    out property <color> divider: #ffffff14;
-    out property <color> text: #e4e4e4;
-    out property <color> strong: #ffffff;
-    out property <color> muted: #9a9a9a;
-    out property <color> placeholder: #929295;
-    out property <color> accent: #569eff;
-    out property <color> priority: #f0a24a;
-    out property <color> success: #6fd08a;
-    out property <color> error: #ff6961;
-    out property <color> selection: #569eff59;
-    out property <color> event: #569eff;
-    out property <color> event-background: #1d2b40;
-    out property <color> event-text: #d6e6ff;
-    out property <color> task-background: #2a2a2c;
-    out property <color> now: #ff5f57;
-    out property <color> saturday: #8fb8f0;
-    out property <color> sunday: #e58a8a;
-    out property <string> board-title-font: "IBM Plex Sans";
-    out property <color> board-yellow: #e9d98c;
-    out property <color> board-green: #b7d6a4;
-    out property <color> board-blue: #a9c8e6;
-    out property <color> board-pink: #e5b3c2;
-    out property <color> board-paper-ink: #2c2714;
-    out property <color> board-photo: #ece8e0;
-    out property <color> board-index: #f1efe9;
-    out property <color> board-pin: #d9534f;
-    out property <color> board-blue-pin: #4f8fd9;
-    out property <color> board-green-pin: #59a86b;
+    out property <color> ground: pick(#000000, #2b2140, #2b2140);          // text on a light fill
+    out property <color> inset: pick(#ffffff08, #2b21400a, #efe8ff08);
+    out property <color> raised: pick(#ffffff0d, #2b21400d, #efe8ff0d);        // a card on the surface
+    out property <color> hover: pick(#ffffff0d, #9b84e026, #efe8ff0d);
+    out property <color> selected: pick(#ffffff1a, #9b84e047, #efe8ff17);
+    // The window's outline, shared with DWM's opaque border; in the journal look a soft violet line (at night a dark one).
+    out property <color> border: pick(#38363a, #a99dce, #2e2645);
+    out property <color> edge: pick(#ffffff1a, #2b214026, #efe8ff17);
+    out property <color> divider: pick(#ffffff14, #c9bde6, #29223a);
+    out property <color> text: pick(#e4e4e4, #2b2140, #ddd6ee);
+    out property <color> strong: pick(#ffffff, #1b1330, #f2eefc);
+    out property <color> muted: pick(#9a9a9a, #594e74, #a69cbf);
+    out property <color> placeholder: pick(#929295, #7e7399, #7d7398);
+    out property <color> accent: pick(#569eff, #6246b8, #a28ff0);
+    out property <color> priority: pick(#f0a24a, #a8476a, #e895b2);
+    out property <color> success: pick(#6fd08a, #2f7a64, #7fcdb6);
+    out property <color> error: pick(#ff6961, #b33c5c, #ec8aa1);
+    out property <color> selection: pick(#569eff59, #e48aa873, #e48aa85c);
+    out property <color> event: pick(#569eff, #6246b8, #a28ff0);
+    out property <color> event-background: pick(#1d2b40, #ddd3f5, #2a2148);
+    out property <color> event-text: pick(#d6e6ff, #36266e, #dcd2fb);
+    out property <color> task-background: pick(#2a2a2c, #e3dcf2, #221c33);
+    out property <color> now: pick(#ff5f57, #c8476f, #e895b2);
+    out property <color> saturday: pick(#8fb8f0, #5b4cb8, #9d94e0);
+    out property <color> sunday: pick(#e58a8a, #b04a6e, #e396ad);
+    // The journal look's sticker colours (journal-look.css: --violet, --pink, --mint) and its ink.
+    out property <color> violet: pick(#9b84e0, #9b84e0, #5a41b8);
+    out property <color> pink: #e48aa8;
+    out property <color> mint: #7cc7b2;
+    out property <string> board-title-font: journal ? hand-font : "IBM Plex Sans";
+    // The journal look's board: pastel sticker papers (butter, lavender, mint, pink), pins in its colours.
+    out property <color> board-yellow: pick(#e9d98c, #f6eab0, #f6eab0);
+    out property <color> board-green: pick(#b7d6a4, #c9ecdf, #c9ecdf);
+    out property <color> board-blue: pick(#a9c8e6, #ddd2f7, #ddd2f7);
+    out property <color> board-pink: pick(#e5b3c2, #f7d0dd, #f7d0dd);
+    out property <color> board-paper-ink: pick(#2c2714, #2b2140, #2b2140);
+    out property <color> board-photo: pick(#ece8e0, #ffffff, #e3dcf2);
+    out property <color> board-index: pick(#f1efe9, #f4f0fb, #f4f0fb);
+    out property <color> board-pin: pick(#d9534f, #e48aa8, #e48aa8);
+    out property <color> board-blue-pin: pick(#4f8fd9, #9b84e0, #9b84e0);
+    out property <color> board-green-pin: pick(#59a86b, #7cc7b2, #7cc7b2);
     out property <color> board-glint: #ffffffaa;
-    out property <color> board-ground: #171717;
-    out property <color> board-dot: #303030;
-    out property <color> board-group-fill: #559dff08;
-    out property <color> board-group-edge: #42648c;
-    out property <color> board-shadow: #00000066;
+    out property <color> board-ground: pick(#171717, #ebe7f7, #1d1730);
+    out property <color> board-dot: pick(#303030, #c4b8e6, #352c4f);
+    out property <color> board-group-fill: pick(#559dff08, #9b84e00d, #b3a0ff08);
+    out property <color> board-group-edge: pick(#42648c, #867f94, #7d7398);
+    // A pin in the journal look (journal-look.css `.board-pin`): a round sticker dot with an ink line, a die-cut edge round
+    // it (white on light paper, a muted lilac at night), a hard shadow to the lower right, no glint. Its colour follows the
+    // paper (Rust).
+    out property <color> board-pin-line: pick(transparent, #2b2140, #0b0812);
+    out property <length> board-pin-line-width: size(0px, 1.5px);
+    out property <color> board-pin-edge: pick(transparent, #ffffff, #6b5aa6);
+    out property <length> board-pin-edge-width: size(0px, 2px);
+    out property <color> board-pin-glint: journal ? transparent : board-glint;
+    out property <length> board-pin-shadow-blur: size(3px, 0px);
+    out property <length> board-pin-shadow-x: size(0px, 1px);
+    out property <length> board-pin-shadow-y: size(3px, 2px);
+    // A card on the board in the journal look (`.board-card`, `--sticker-sm`): an ink line, the die-cut edge round it and a
+    // hard shadow; rounder corners.
+    out property <color> board-card-line: pick(transparent, #2b2140, #0b0812);
+    out property <length> board-card-line-width: size(0px, 2px);
+    out property <color> board-card-edge: pick(transparent, #ffffff, #6b5aa6);
+    out property <length> board-card-edge-width: size(0px, 3px);
+    out property <length> board-card-shadow-x: size(0px, 2px);
+    out property <length> board-card-shadow-y: size(3px, 4px);
+    out property <length> board-card-shadow-blur: size(8px, 0px);
+    // Threads: in the journal look dotted ink, round dots (`.board-thread`), the arrow in the same ink.
+    out property <color> board-thread: pick(#569eff, #2b2140, #d9d1f0);
+    out property <length> board-thread-dot: 2.6px;
+    out property <length> board-thread-gap: 7px;      // from dot to dot
+    // Groups: in the journal look a dashed line round them (`.board-group-frame`), the name a sticker label.
+    out property <color> board-group-dash: pick(transparent, #2b21408c, #b9afd080);
+    out property <length> board-dash: 6px;
+    out property <length> board-dash-gap: 5px;
+    out property <length> board-dash-width: 1.5px;
+    out property <color> board-group-label: pick(transparent, #ded5f4, #3a2d66);
+    // Washi tape over a note's top corner (journal-look.css `.board-card::after`): the note's accent in diagonal stripes,
+    // see-through. Drawn in its own units (board-surface.slint), shown this large.
+    out property <length> tape-width: 52px;
+    out property <length> tape-height: 22px;          // with its tilt
+    out property <length> tape-inset: 14px;           // from the card's edge
+    out property <length> tape-lift: 9px;             // how far it sticks out above the card
+    out property <float> tape-opacity: look == 2 ? 0.6 : 0.8;
+    // ── Flourishes of the journal look, quiet and out of the way: two very faint violet glows behind everything
+    //    (journal-look.css `--blots`, here a soft gradient), and the flower and star stickers of the app's date poster
+    //    (NebulaDesk.tsx) as the footer's menu (flower) and the way back to today (star). ──
+    out property <color> blot: pick(transparent, #9b84e00f, #5a41b814);
+    out property <length> blot-large: 520px;
+    out property <length> blot-small: 380px;
+    out property <length> flower-size: 24px;
+    out property <length> star-size: 20px;
+    out property <color> flourish-heart: #ffd98a;
+    out property <color> flourish-line: pick(transparent, #2b2140, #0b0812);
+    out property <color> flourish-edge: look == 1 ? #ffffff : transparent;
+    out property <color> flourish-shade: pick(transparent, #2b214033, transparent);
+    // Keys (journal-look.css `--key`): a soft face lighter at the top and darker at the bottom, in a light backing with a
+    // faint rim and a hard shadow. Chosen: violet; back to today: pink. Under the pointer the colour grows stronger (a plain
+    // key turns mint), as in the app; pressing changes nothing. At night all of it dark.
+    out property <length> key-edge: size(0px, 3px);
+    out property <length> key-radius: 10px;           // the face's rounding (a pill when lower)
+    out property <length> key-spot-inset: 2px;        // a round key keeps this far from its neighbours
+    out property <color> key-face: pick(transparent, #f1ecf9, #2a2340);
+    out property <color> key-face-hover: pick(transparent, #c5e1de, #23403b);
+    out property <color> key-chosen: pick(transparent, #ded5f4, #2a2340);   // at night as dark as a plain key
+    out property <color> key-chosen-hover: pick(transparent, #cbbff0, #3a2d66);
+    out property <color> key-today: pick(transparent, #f0d3e2, #4a2a44);
+    out property <color> key-today-hover: pick(transparent, #ebbfd3, #5e3354);
+    out property <color> key-backdrop: pick(transparent, #fbf9fe, #201a30);
+    out property <color> key-rim: pick(transparent, #2b214029, #00000055);
+    out property <color> key-shade: pick(transparent, #2b214033, #00000080);
+    out property <float> key-light-amount: look == 2 ? 0.25 : 0.6;
+    out property <float> key-dark-amount: look == 2 ? 0.4 : 0.13;
+    out property <color> key-text: pick(#ffffff, #2b2140, #f2eefc);
+    out property <length> key-light-band: 2px;
+    out property <length> key-dark-band: 3px;
+    out property <color> board-shadow: pick(#00000066, #2b214033, #000000a0);
     out property <physical-length> ink-grid-line: 1phx;
     out property <length> ink-grid-dot: 1.5px;
     out property <length> ink-grid-min-gap: 4px;
@@ -70,7 +177,7 @@ export global Theme {
     out property <float> ink-grid-opacity: 0.14;
     out property <length> board-grid: 18px;
     out property <length> board-pin-size: 15px;
-    out property <length> board-paper-radius: 3px;
+    out property <length> board-paper-radius: size(3px, 8px);
     out property <length> board-paper-inset: 12px;
     out property <length> board-text-size: 14.5px;
     out property <length> board-heading-size: 21px;
@@ -85,51 +192,69 @@ export global Theme {
     out property <length> board-link-picture-radius: 2px;
     out property <float> board-link-picture-ratio: 0.5625; // at most 16:9
     // What the parts are made of.
-    out property <color> recognised: #ffffff0a;    // a choice not chosen
-    out property <color> row-selection: #ffffff1a; // the active line
-    out property <color> row-selection-strong: #ffffff24;
-    out property <color> row-pressed: #ffffff35;
+    out property <color> recognised: pick(#ffffff0a, #2b21400a, #efe8ff0a);    // a choice not chosen
+    // The active line; in the journal look a violet tint over the paper.
+    out property <color> row-selection: pick(#ffffff1a, #9b84e03d, #efe8ff14);
+    out property <color> row-selection-strong: pick(#ffffff24, #9b84e059, #efe8ff1f);
+    out property <color> row-pressed: pick(#ffffff35, #9b84e073, #efe8ff2b);
     out property <color> menu-scrim: transparent;  // the window stays as bright as it is behind an open menu
     public pure function row-fill(selected: bool, hovered: bool, pressed: bool) -> color {
         return pressed ? self.row-pressed : selected ? self.row-selection : hovered ? self.hover : transparent;
     }
-    out property <color> chip-selected: #ffffff1f; // a chosen choice: lighter, its text white
-    out property <color> chip-selected-text: #ffffff;
-    out property <color> field-background: #ffffff0a;
-    out property <color> field-focus: #ffffff47;   // a field with the keyboard: a lighter edge
-    out property <color> field-focus-background: #ffffff10;
-    out property <color> panel-background: #ffffff08;
-    out property <color> panel-border: #ffffff14;
-    // The popover of the actions (Strg+K) and the type list: a lighter card with a shadow.
-    out property <color> popover-background: #2b2b2e;
-    out property <color> popover-border: #ffffff1f;
-    out property <color> popover-shadow: #00000099;
-    out property <length> popover-shadow-blur: 24px;
+    // A chosen choice: lighter, its text white; in the journal look a violet sticker (dark ink on paper, light ink at night).
+    out property <color> chip-selected: pick(#ffffff1f, #ded5f4, #3a2d66);
+    out property <color> chip-selected-text: pick(#ffffff, #2b2140, #f2eefc);
+    out property <color> field-background: pick(#ffffff0a, #ebe6f6, #100d18);
+    // A field with the keyboard: a lighter edge (in the journal look the accent's ink, as its inputs).
+    out property <color> field-focus: pick(#ffffff47, #6246b8, #a28ff0);
+    out property <color> field-focus-background: pick(#ffffff10, #fbfaff, #1a1528);
+    out property <color> panel-background: pick(#ffffff08, #2b214008, #efe8ff08);
+    out property <color> panel-border: pick(#ffffff14, #2b21401f, #efe8ff1f);
+    // The popover of the actions (Strg+K) and the type list: a lighter card with a shadow. In the journal look a sticker:
+    // the paper with an ink line (at night a dark one) and a hard shadow offset to the lower right.
+    out property <color> popover-background: pick(#2b2b2e, #f5f2fb, #1c1729);
+    out property <color> popover-border: pick(#ffffff1f, #2b2140, #2e2645);
+    out property <length> popover-border-width: size(1px, 1.5px);
+    out property <color> popover-shadow: pick(#00000099, #2b214033, #000000a0);
+    out property <length> popover-shadow-blur: size(24px, 0px);
+    out property <length> popover-shadow-x: size(0px, 3px);
+    out property <length> popover-shadow-y: size(6px, 5px);     // the cards that lie over the footer
+    out property <length> flat-shadow-y: size(0px, 5px);        // the preview, the ink picker, a footer text in full
     // Key caps: an outline, the key's name small inside.
-    // Filled as Raycast's: a light grey cap with a faint edge.
-    out property <color> keycap-background: #ffffff17;
-    out property <color> keycap-lit-background: #ffffff2e;
-    out property <color> keycap-border: #ffffff0f;
-    out property <color> keycap-text: #d4d4d4;
+    // Filled as Raycast's: a light grey cap with a faint edge. In the journal look a soft key on the paper (journal-look.css
+    // `kbd`): a lighter face, its name in handwriting, a dark rim below as if pressed into the page.
+    out property <color> keycap-background: pick(#ffffff17, #ffffff, #241e36);
+    out property <color> keycap-lit-background: pick(#ffffff2e, #ded5f4, #4a3a8c);
+    out property <color> keycap-border: pick(#ffffff0f, #2b214033, #0b0812);
+    out property <color> keycap-text: pick(#d4d4d4, #2b2140, #ddd6ee);
+    out property <color> keycap-shadow: pick(transparent, #2b214042, #000000a0);
+    out property <length> keycap-shadow-y: size(0px, 1.5px);
     // Hover and selection fade instead of jumping.
     out property <duration> hover-time: 90ms;
 
     // ── Type ──
-    out property <string> ui-font: "IBM Plex Sans";
-    out property <string> write-font: "Lilex";
+    // The journal look: Nunito for the interface and what is written, Mali (handwriting) for headings and keys. Mali runs
+    // large, so its sizes are smaller (as the app's "Mali Fit", 86 %).
+    out property <string> ui-font: journal ? "Nunito" : "IBM Plex Sans";
+    out property <string> write-font: journal ? "Nunito" : "Lilex";
+    out property <string> hand-font: journal ? "Mali" : ui-font;
     out property <int> weight-normal: 400;
     out property <int> weight-medium: 500;
     out property <int> weight-semibold: 600;
+    // Headings (sections of the day view and the lists, the calendar's month): in the journal look bold handwriting in ink.
+    out property <int> heading-weight: journal ? 700 : weight-medium;
+    out property <color> heading-color: journal ? accent : muted;
+    out property <int> title-weight: journal ? 700 : weight-semibold;
     out property <length> line-size: 18px;
     out property <length> small-size: 12px;
-    out property <length> row-size: 13px;
-    out property <length> label-size: 13px;
+    out property <length> row-size: size(13px, 14px);
+    out property <length> label-size: size(13px, 14px);
     out property <length> form-size: 15px;
-    out property <length> write-size: 13px;
+    out property <length> write-size: size(13px, 14px);
     out property <length> type-size: 13px;
     out property <length> clock-size: 36px;
     out property <length> search-size: 18px;
-    out property <length> section-size: 12px;
+    out property <length> section-size: size(12px, 13px);
 
     // ── The window ──
     // The left half (search, day view, form, notepad) and the calendar at the right.
@@ -150,7 +275,7 @@ export global Theme {
     out property <length> block-radius: 6px;
     // The top line: the search (or a title) as a large borderless input, things beside it at the right.
     out property <length> line-height: 60px;
-    out property <length> search-icon-size: 18px;
+    out property <length> search-icon-size: crisp(18px);
     out property <length> search-height: 32px;
     out property <length> row-height: 38px;
     out property <length> back-size: 26px;
@@ -167,7 +292,7 @@ export global Theme {
     out property <length> footer-hint-height: 24px; // the flat box of a footer key hint, as in Raycast
     out property <length> footer-size: 12px;
     out property <length> footer-date-size: 11px;
-    out property <length> footer-icon-size: 14px;
+    out property <length> footer-icon-size: crisp(14px);
     out property <length> footer-gap: 4px;
     out property <length> footer-menu-size: 32px;
     out property <length> footer-menu-stroke: 1.5px;
@@ -181,11 +306,65 @@ export global Theme {
     out property <length> reminder-gap: 4px;       // between a card's lines
     out property <length> reminder-link-gap: 16px; // between the clickable words
     out property <length> reminder-link-height: 22px;
+    // The tag at the right of an entry's line: its icon, else a dot and its name, in a chip of its colour (as in the app).
+    out property <length> day-tag-chip-height: 22px;
+    out property <length> day-tag-chip-padding: 8px;
+    out property <length> day-tag-chip-gap: 5px;
+    out property <float> day-tag-chip-alpha: 0.2;
+    out property <length> day-tag-chip-max-width: 140px;
+    // The gaps of a template's title, each a field of its own (bar.slint, GapField).
+    out property <length> gap-field-min-width: 44px;
+    out property <length> gap-field-padding: 8px;
+    out property <length> gap-field-height: 32px;
+    out property <length> gap-field-radius: 6px;
+    // The actions (Strg+K) in the docked terminal: smaller text, icons, lines and keys.
+    out property <length> menu-small-width: 250px;
+    out property <length> menu-small-text: 11.5px;
+    out property <length> menu-small-value: 10.5px;
+    out property <length> menu-small-icon: 13px;
+    out property <length> menu-small-row-height: 26px;
+    out property <length> menu-small-section-height: 22px;
+    out property <length> menu-small-search-height: 30px;
+    out property <length> keycap-small-height: 15px;
+    out property <length> keycap-small-size: 9.5px;
+    // The terminal docked at the top edge (F1 → Terminal-Stil): a smaller variant, the day view beside the calendar.
+    out property <length> dock-width: 880px;
+    out property <length> dock-form-width: 340px;
+    out property <length> dock-height: 400px;
+    // Docked, the notepad, the board and the analysis open in a window of their own (× in their top line).
+    out property <length> apart-width: 920px;
+    out property <length> apart-height: 600px;
+    out property <length> apart-gap: 12px;               // between the docked terminal and the window under it
+    // The info bar docked at the top edge of the screen (infobar.slint).
+    out property <length> infobar-height: 176px;            // the panel "Jetzt"
+    out property <length> infobar-now-width: 196px;         // the time, the date and the computer
+    out property <length> infobar-values-width: 196px;
+    out property <length> infobar-margin: 12px;             // a panel (or the docked terminal) at the left or right from the screen's side
+    out property <length> infobar-panel-gap: 10px;          // between things at the edge sharing a place
+    out property <length> infobar-list-padding: 10px;
+    out property <length> infobar-label-width: 64px;        // a day value's name
+    out property <length> infobar-system-label-width: 34px; // CPU, RAM, Akku
+    out property <length> infobar-value-width: 40px;
+    out property <length> infobar-meter-row: 18px;
+    out property <length> infobar-meter-gap: 5px;
+    out property <length> infobar-meter-height: 4px;
+    out property <length> infobar-dot: 7px;
+    // The ring around the entry chosen while going through the calendar, this far outside it.
+    out property <length> cal-pick-gap: 1px;
+    out property <length> infobar-min-width: 240px;
+    out property <length> infobar-radius: 8px;     // Windows 11 rounds its corners this much; the top ones lie above the screen
+    out property <length> infobar-padding: 10px;   // the bar around its tiles
+    out property <length> infobar-gap: 8px;        // between tiles
+    out property <length> infobar-tile-radius: 8px;
+    out property <length> infobar-line-gap: 2px;
+    out property <length> infobar-clock-size: 34px;
+    out property <duration> infobar-slide: 140ms;  // coming out of the edge
     out property <length> keycap-height: 18px;
     out property <length> keycap-min-width: 18px;
-    out property <length> keycap-radius: 4px;
+    out property <length> keycap-radius: size(4px, 5px);
     out property <length> keycap-inset: 5px;
     out property <length> keycap-size: 11px;
+    out property <length> keycap-icon-size: crisp(11px);  // ↵ and ⇧ drawn as icons in a key cap
     out property <length> keycap-gap: 3px;
 
     // ── The settings window ──
@@ -225,7 +404,7 @@ export global Theme {
     out property <length> settings-navigation-inset: 9px;
     out property <length> settings-caption-height: 38px;
     out property <length> settings-chrome-width: 44px;
-    out property <length> settings-chrome-symbol: 15px;
+    out property <length> settings-chrome-symbol: crisp(15px);
     out property <length> settings-history-width: 21px;
     out property <length> settings-search-height: 31px;
     out property <length> settings-category-height: 31px;
@@ -233,12 +412,12 @@ export global Theme {
     out property <length> settings-identity-height: 66px;
     out property <length> settings-profile-size: 30px;
     out property <length> settings-icon-box: 21px;
-    out property <length> settings-icon-size: 14px;
+    out property <length> settings-icon-size: crisp(14px);
     out property <length> settings-tile-radius: 5px;
     out property <length> settings-hero-height: 192px;
     out property <length> settings-hero-top: 16px;
     out property <length> settings-hero-icon: 52px;
-    out property <length> settings-hero-symbol: 32px;
+    out property <length> settings-hero-symbol: crisp(32px);
     out property <length> settings-hero-radius: 13px;
     out property <length> settings-hero-title: 25px;
     out property <length> settings-hero-gap: 10px;
@@ -254,7 +433,7 @@ export global Theme {
     out property <length> settings-card-radius: 6px;
     out property <length> settings-key-height: 24px;
     out property <length> settings-key-inset: 8px;
-    out property <length> settings-action-icon-size: 12px;
+    out property <length> settings-action-icon-size: crisp(12px);
     out property <float> settings-keys-share: 0.48;
     out property <length> settings-switch-width: 28px;
     out property <length> settings-switch-height: 16px;
@@ -293,10 +472,11 @@ export global Theme {
     out property <int> day-note-min-lines: 5;  // the field is never smaller
     out property <length> when-time-width: 88px;  // wide enough for "ganztägig" and "Zeitpunkt"
     out property <length> when-dash-width: 14px;
-    out property <length> label-icon-size: 16px;
+    out property <length> label-icon-size: crisp(16px);
+    out property <length> type-icon-size: crisp(14px);  // the chosen type beside the title
     out property <length> more-radius: 8px;
     out property <length> more-inset: 10px;
-    out property <color> more-background: #ffffff08;
+    out property <color> more-background: pick(#ffffff08, #2b214008, #efe8ff08);
 
     // ── The open options of a field: a quiet card under the form ──
     out property <length> panel-radius: 10px;
@@ -313,7 +493,7 @@ export global Theme {
     out property <length> clock-inset: 12px;
     out property <length> clock-box-height: 56px;
     out property <length> tag-dot: 9px;
-    out property <length> icon-size: 18px;
+    out property <length> icon-size: crisp(18px);
     out property <length> icon-cell: 38px;
     out property <int> icon-columns: 10;
     out property <int> reminder-columns: 4;
@@ -324,12 +504,13 @@ export global Theme {
     out property <length> day-pill-inset: 8px;
     out property <length> day-section-top: 8px;
     out property <length> day-heading-height: 30px;
-    out property <length> day-heading-icon: 14px;
-    out property <length> day-heading-size: 12px;
+    out property <length> day-heading-icon: crisp(14px);
+    out property <length> day-heading-size: size(12px, 14px);
     out property <length> day-count-size: 11px;
     out property <length> day-row-height: 36px;
-    out property <length> day-symbol-size: 16px;
-    out property <length> day-tag-icon-size: 14px;
+    out property <length> day-symbol-size: crisp(16px);
+    out property <length> day-tag-icon-size: crisp(14px);
+    out property <length> dial-undo-icon-size: crisp(12px);  // the dial's reset in its corner
     out property <length> day-chip-height: 20px;
     out property <length> day-chip-inset: 7px;
     out property <length> day-chip-size: 11px;
@@ -337,7 +518,7 @@ export global Theme {
     out property <length> day-value-width: 70px;
     out property <length> day-bar-height: 6px;
     out property <length> day-bar-radius: 3px;
-    out property <color> day-bar-background: #ffffff0d;
+    out property <color> day-bar-background: pick(#ffffff0d, #2b214014, #efe8ff14);
     out property <length> day-bottom: 8px;
     out property <float> day-footer-share: 0.48;
     out property <float> day-done-opacity: 0.45;
@@ -375,12 +556,14 @@ export global Theme {
     out property <length> dial-thickness: 5px;
     out property <length> dial-value-size: 14px;
     out property <length> dial-label-gap: 4px;
-    out property <color> dial-track: #ffffff14;
+    out property <color> dial-track: pick(#ffffff14, #2b21401a, #efe8ff1a);
 
     // ── The popover of the actions (Strg+K) with its pickers: tags, icons, reminders, clock, month, description ──
     out property <length> popover-width: 340px;
     out property <duration> entry-preview-delay: 420ms;
     out property <length> entry-preview-max-height: 170px;
+    out property <length> preview-when-size: 11px;      // when the entry is, under its title
+    out property <length> preview-distance-size: 10px;  // how far from today, small at the lower right
     out property <length> preview-padding: 10px;
     out property <length> preview-tail: 10px;
     out property <length> preview-pin: 5px;
@@ -447,13 +630,13 @@ export global Theme {
     out property <length> cal-chip-height: 18px;
     // Closed all-day entries retain their hit area when a Lucide icon replaces the dot.
     out property <length> cal-dot: 12px;
-    out property <length> cal-icon-size: 12px;
+    out property <length> cal-icon-size: crisp(12px);
     out property <length> cal-title-size: 11px;
     out property <length> cal-time-size: 10px;
     out property <length> cal-date-size: 12px;
     out property <length> cal-week-size: 10px;
     out property <length> cal-month-size: 13px;
-    out property <length> cal-head-title-size: 15px;
+    out property <length> cal-head-title-size: size(15px, 17px);
     out property <length> cal-text-inset: 6px;
     out property <length> cal-text-tail: 2px;
     out property <length> cal-title-top: 2px;
@@ -487,22 +670,23 @@ export global Theme {
     out property <float> cal-lane-fill: 0.36;
     out property <float> cal-done-opacity: 0.45;
     out property <float> cal-open-opacity: 0.6;
-    out property <color> cal-month-tint: #ffffff03;
-    out property <color> cal-month-head: #2a2a2d;
-    out property <color> cal-month-line: #569eff;
-    out property <color> cal-weekend: #ffffff04;
-    out property <color> cal-today: #569eff14;
-    out property <color> cal-selected: #ffffff14;
-    out property <color> cal-cursor: #ffffff47;
-    out property <color> cal-day-line: #ffffff0a;
-    out property <color> cal-week-line: #569eff8c;
-    out property <color> cal-hour-line: #ffffff06;
-    out property <color> cal-hour-line-strong: #ffffff10;
-    out property <color> cal-stroke: #8a8a8a;
-    out property <color> cal-now: #ff5f57;
-    out property <color> cal-now-rim: #000000b3;
-    out property <color> cal-priority: #ffc21a;
-    out property <color> cal-caret: #569eff26;
+    // In the journal look on squared paper: the day and hour lines in the accent's ink, faint (journal-look.css, 9 %).
+    out property <color> cal-month-tint: pick(#ffffff03, #6246b805, #a28ff005);
+    out property <color> cal-month-head: pick(#2a2a2d, #e9e4f5, #1f1930);
+    out property <color> cal-month-line: accent;
+    out property <color> cal-weekend: pick(#ffffff04, #6246b80a, #a28ff008);
+    out property <color> cal-today: pick(#569eff14, #e48aa826, #e48aa81a);
+    out property <color> cal-selected: pick(#ffffff14, #9b84e02e, #efe8ff14);
+    out property <color> cal-cursor: pick(#ffffff47, #2b214059, #efe8ff40);
+    out property <color> cal-day-line: pick(#ffffff0a, #6246b817, #a28ff012);
+    out property <color> cal-week-line: pick(#569eff8c, #6246b88c, #a28ff070);
+    out property <color> cal-hour-line: pick(#ffffff06, #6246b812, #a28ff00d);
+    out property <color> cal-hour-line-strong: pick(#ffffff10, #6246b824, #a28ff01c);
+    out property <color> cal-stroke: pick(#8a8a8a, #7e7399, #7d7398);
+    out property <color> cal-now: now;
+    out property <color> cal-now-rim: pick(#000000b3, #f5f2fbb3, #15111fb3);
+    out property <color> cal-priority: pick(#ffc21a, #d9a21a, #e0b44e);
+    out property <color> cal-caret: pick(#569eff26, #6246b826, #a28ff026);
 
     // ── The analysis (/Auswertung): the app's periodNotes.css, the chart in its SVG units scaled to fit ──
     out property <length> analysis-chart-max-height: 220px;   // the chart grows with the window up to this height
@@ -514,7 +698,7 @@ export global Theme {
     out property <float> analysis-point-active: 1.45;          // .chart-point.is-active
     out property <float> analysis-line-opacity: 0.85;
     out property <float> analysis-guide-opacity: 0.6;
-    out property <color> analysis-box: #ffffff06;             // .rating-chart, .activity-summary-card
+    out property <color> analysis-box: pick(#ffffff06, #2b214008, #efe8ff06);  // .rating-chart, .activity-summary-card
     out property <length> analysis-box-radius: 8px;
     out property <length> analysis-box-padding: 14px;
     out property <length> analysis-legend-size: 12px;

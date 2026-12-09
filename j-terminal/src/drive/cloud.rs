@@ -191,15 +191,36 @@ fn now() -> i64 { chrono::Utc::now().timestamp() }
 fn exchange(client: &str, secret: &mut Secret, mut fields: Vec<(&'static str, String)>, endpoint: &str) -> Result<()> {
     fields.push(("client_id", client.to_owned()));
     if !secret.client_secret.is_empty() { fields.push(("client_secret", secret.client_secret.clone())); }
-    let response = agent().post(endpoint).send_form(fields).map_err(|_| "Anmeldedienst nicht erreichbar")?;
+    let mut response = agent().post(endpoint).send_form(fields).map_err(|_| "Anmeldedienst nicht erreichbar")?;
     let failed = "Anmeldung konnte nicht erneuert oder abgeschlossen werden. Client-ID, App-Registrierung und Berechtigungen prüfen; gegebenenfalls erneut anmelden.";
-    let mut response = if response.status().is_success() { response } else { return Err(failed.into()) };
+    let mut response = if response.status().is_success() { response } else {
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().unwrap_or_default();
+        return Err(sign_in_error(status, &body));
+    };
     let result: Value = response.body_mut().read_to_string().ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).ok_or(()).map_err(|_| failed)?;
     secret.access_token = result["access_token"].as_str().ok_or("Anmeldedienst lieferte keinen Zugriffstoken")?.to_owned();
     if let Some(refresh) = result["refresh_token"].as_str() { secret.refresh_token = refresh.into(); }
     secret.expires = now() + result["expires_in"].as_i64().unwrap_or(3600) - 120;
     if secret.refresh_token.is_empty() { return Err("Keine dauerhafte Anmeldung erhalten. Offline-Zugriff in der App-Registrierung erlauben und erneut anmelden.".into()); }
     Ok(())
+}
+
+/// Why Google refused a sign-in or its renewal, from its answer (`{"error": "invalid_grant", "error_description": …}`):
+/// a sign-in that expired or was taken back says so and what to do; anything else names Google's reason.
+pub fn sign_in_error(status: u16, body: &str) -> String {
+    let answer: Value = serde_json::from_str(body).unwrap_or_default();
+    let code = answer["error"].as_str().unwrap_or_default();
+    let detail = answer["error_description"].as_str().unwrap_or_default();
+    match code {
+        "invalid_grant" => "Die Google-Anmeldung ist abgelaufen oder wurde widerrufen (bei einer App im Testbetrieb nach 7 Tagen). In F1 → Synchronisierung die Verbindung trennen und erneut verbinden.".into(),
+        "invalid_client" | "unauthorized_client" => format!("Google kennt die Client-ID oder das Client-Secret nicht ({code}). In F1 → Synchronisierung prüfen, ob es der OAuth-Client vom Typ Desktop-App ist, und erneut verbinden."),
+        _ => {
+            let reason = [code, detail].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(": ");
+            let reason = if reason.is_empty() { format!("HTTP {status}") } else { format!("HTTP {status}, {reason}") };
+            format!("Anmeldung konnte nicht erneuert oder abgeschlossen werden (Google: {reason}). Client-ID, App-Registrierung und Berechtigungen prüfen; gegebenenfalls erneut anmelden.")
+        }
+    }
 }
 
 /// A valid access token: the stored one while it lasts, else a renewed one (written back, as the app does).

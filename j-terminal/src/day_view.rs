@@ -51,6 +51,9 @@ pub struct ActivityDefinition {
     pub color: String,
     #[serde(rename = "trackTime")]
     pub track_time: Option<bool>,
+    /// A note of its own each day (`textField` in the app; the record's `text`).
+    #[serde(rename = "textField")]
+    pub text_field: Option<bool>,
     pub active: Option<bool>,
     #[serde(rename = "calendarTagId")]
     pub calendar_tag_id: Option<String>,
@@ -225,8 +228,9 @@ pub struct Row {
     pub description: String,
     /// Lucide icon in front (the entry's symbol, the heading's icon).
     pub icon: &'static str,
-    /// The entry's own or its tag's icon at the right.
+    /// At the right: its tag's icon, else its tag's name (in a chip of the tag's colour).
     pub tag_icon: String,
+    pub tag_name: String,
     pub color: Option<Rgb>,
     pub done: bool,
     pub priority: bool,
@@ -246,7 +250,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(kind: RowKind, label: impl Into<String>) -> Row {
-        Row { kind, item: None, label: label.into(), detail: String::new(), description: String::new(), icon: "", tag_icon: String::new(), color: None, done: false, priority: false,
+        Row { kind, item: None, label: label.into(), detail: String::new(), description: String::new(), icon: "", tag_icon: String::new(), tag_name: String::new(), color: None, done: false, priority: false,
             trace: false, foreign: false, track: false, timer: None, dials: Vec::new(), selected: false, editing: false }
     }
 }
@@ -344,6 +348,38 @@ fn relative(date: NaiveDate, today: NaiveDate, language: Language) -> String {
     }
 }
 
+/// When an entry is, in full for its hover card: "Mi 18.11. · 06:30–16:15", "Mi 18.11.", over several days
+/// "Do 3.12. – Do 17.12." (with the times when it is drawn in the hours: "Do 3.12. 09:00 – Fr 4.12. 12:00").
+pub fn preview_when(item: &CalItem, language: Language) -> String {
+    let day = |d: NaiveDate| repeat::format_occurrence(d, language);
+    if item.last > item.first {
+        return match (item.start, item.end) {
+            (Some(start), Some(end)) if item.time_grid => format!("{} {} – {} {}", day(item.first), clock(start), day(item.last), clock(end.min(1440))),
+            _ => format!("{} – {}", day(item.first), day(item.last)),
+        };
+    }
+    match (item.start, item.end) {
+        (Some(start), Some(end)) => format!("{} · {}–{}", day(item.first), clock(start), clock(end.min(1440))),
+        (Some(start), None) => format!("{} · {}", day(item.first), clock(start)),
+        _ => day(item.first),
+    }
+}
+
+/// How far an entry is from today, for its hover card: "heute" (also while it runs), "morgen", "in 3 Tagen", "gestern",
+/// "vor 2 Tagen" (from its last day).
+pub fn preview_distance(item: &CalItem, today: NaiveDate, language: Language) -> String {
+    let dt = day_texts(language);
+    if item.first <= today && today <= item.last { return dt.preview_today.into(); }
+    let ahead = repeat::days_between(today, item.first);
+    let behind = repeat::days_between(item.last, today);
+    match (ahead > 0, if ahead > 0 { ahead } else { behind }) {
+        (true, 1) => dt.preview_tomorrow.into(),
+        (true, n) => dt.preview_in.replace("%d", &n.to_string()),
+        (false, 1) => dt.preview_yesterday.into(),
+        (false, n) => dt.preview_ago.replace("%d", &n.to_string()),
+    }
+}
+
 /// "45 Min.", "1 Std. 30 Min.".
 pub fn minutes_text(minutes: i64, language: Language) -> String {
     let dt = day_texts(language);
@@ -392,15 +428,16 @@ pub fn build(source: &Source, date: NaiveDate, today: NaiveDate, language: Langu
     let tag = |id: Option<&str>| id.and_then(|id| source.tags.iter().find(|tag| tag.id == id));
     let entry_row = |first: NaiveDate, entry: &Entry, item: &CalItem| {
         let known = tag(entry.tag.as_deref());
-        let own = entry.icon.as_deref().filter(|name| icons::exists(name));
-        let tag_icon = own.or_else(|| known.and_then(|tag| tag.icon.as_deref()).filter(|name| icons::exists(name))).unwrap_or_default();
+        // As in the app: at the right only the tag, its icon or (without one) its name.
+        let tag_icon = known.and_then(|tag| tag.icon.as_deref()).filter(|name| icons::exists(name)).unwrap_or_default();
         let detail = match &entry.plan {
             // A trace names where it went.
             Some(plan) if plan.targets.len() > 1 => dt.planned_days.replace("%d", &plan.targets.len().to_string()),
             Some(plan) => plan.targets.first().and_then(|target| NaiveDate::parse_from_str(&target.date, "%Y-%m-%d").ok()).map(|target| format!("→ {}", repeat::format_occurrence(target, language))).unwrap_or_default(),
             None => when(item, date, language),
         };
-        Row { item: Some(Item::Entry(entry.id.clone())), detail, icon: symbol(entry), tag_icon: tag_icon.to_string(), color: known.and_then(|tag| calendar::parse_color(&tag.color)),
+        Row { item: Some(Item::Entry(entry.id.clone())), detail, icon: symbol(entry), tag_icon: tag_icon.to_string(), tag_name: known.map(|tag| tag.name.clone()).unwrap_or_default(),
+            color: known.and_then(|tag| calendar::parse_color(&tag.color)),
             done: entry.done || entry.cancelled, priority: entry.priority, trace: entry.plan.is_some(), foreign: first != date,
             description: entry.description.clone(),
             ..Row::new(RowKind::Entry, if entry.text.trim().is_empty() { dt.untitled.to_string() } else { entry.text.trim().to_string() }) }
@@ -582,6 +619,23 @@ mod tests {
     fn dials(view: &DayView) -> Vec<Dial> { view.rows.iter().find(|row| row.kind == RowKind::Dials).map(|row| row.dials.clone()).unwrap_or_default() }
     fn source<'a>(days: &'a BTreeMap<NaiveDate, Vec<Entry>>, tags: &'a [Tag], period: &'a PeriodData, timers: &'a BTreeMap<String, ActivityTimer>) -> Source<'a> {
         Source { own: None, days, tags, period, timers, now: 0, calendar: &NO_MINUTES }
+    }
+
+    #[test]
+    fn the_hover_card_says_when_and_how_far_from_today() {
+        let today = d("2026-12-07");
+        let at = |first: &str, time: Option<&str>, end: Option<&str>| CalItem::new(d(first), time, end, "x", None, false, false);
+        assert_eq!(preview_when(&at("2026-12-07", Some("06:30"), Some("16:15")), Language::De), "Mo 7.12. · 06:30–16:15");
+        assert_eq!(preview_when(&at("2026-12-09", Some("14:00"), None), Language::De), "Mi 9.12. · 14:00");
+        assert_eq!(preview_when(&at("2026-12-09", None, None), Language::De), "Mi 9.12.");
+        // Over several days (an end past midnight counts on from the first day).
+        assert_eq!(preview_when(&at("2026-12-03", Some("09:00"), Some("360:00")), Language::De), "Do 3.12. – Do 17.12.");
+        assert_eq!(preview_distance(&at("2026-12-07", Some("06:30"), Some("16:15")), today, Language::De), "heute");
+        assert_eq!(preview_distance(&at("2026-12-08", None, None), today, Language::De), "morgen");
+        assert_eq!(preview_distance(&at("2026-12-10", None, None), today, Language::De), "in 3 Tagen");
+        assert_eq!(preview_distance(&at("2026-12-06", None, None), today, Language::En), "yesterday");
+        assert_eq!(preview_distance(&at("2026-12-01", None, None), today, Language::De), "vor 6 Tagen");
+        assert_eq!(preview_distance(&at("2026-12-03", Some("09:00"), Some("360:00")), today, Language::De), "heute", "While it runs.");
     }
 
     #[test]

@@ -7,7 +7,28 @@ import { BoardUi, InkDocument } from "board-model.slint";
 import { BoardSurface } from "board-surface.slint";
 import { ActionPopover } from "actions.slint";
 import { TagEditorUi } from "tag-editor.slint";
+import { KeyFace } from "flourish.slint";
 export { InkShape, InkDocument, BoardUi, BoardTile, BoardThread, BoardGroup, BoardHit, BoardBox, BoardTool } from "board-model.slint";
+
+// An icon of the top line: back, or the day (period) before and after – the same as the terminal's top line; in the
+// journal look the arrows are round keys.
+component HeadIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> key;
+    in property <string> label;
+    callback invoke();
+    width: Theme.accessory-height; height: self.width;
+    border-radius: Theme.block-radius;
+    background: !(root.key && Theme.journal) && area.has-hover ? Theme.hover : transparent;
+    accessible-role: button; accessible-label: root.label;
+    if root.key && Theme.journal: KeyFace {
+        x: Theme.key-spot-inset; y: self.x; width: parent.width - 2 * self.x; height: self.width;
+        hovered: area.has-hover; round: true;
+    }
+    Image { width: Theme.day-tag-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        source: root.icon; colorize: root.key && Theme.journal ? Theme.key-text : area.has-hover ? Theme.strong : Theme.muted; }
+    area := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.invoke(); } }
+}
 
 component Control inherits Rectangle {
     in property <string> label;
@@ -26,6 +47,8 @@ export component BoardView inherits Rectangle {
     focus := FocusScope { }
     // One above the other (the window is vertical, or narrow): a note opens above the board, not beside it.
     in property <bool> vertical;
+    // Room kept free at the right of the top line (× of a window apart).
+    in property <length> end-space;
     property <bool> stacked: root.vertical || root.width < Theme.calendar-width;
     property <length> header:Theme.line-height + (root.stacked && BoardUi.editor==2 ? Theme.row-height : 0px);
     property <length> footer:Theme.footer-height;
@@ -43,12 +66,14 @@ export component BoardView inherits Rectangle {
     clipboard := TextInput {width:0px;height:0px;}
     property <int> copy-request: BoardUi.copy-request;
     changed copy-request => {clipboard.text=BoardUi.copy-value;clipboard.select-all();clipboard.copy();clipboard.text="";}
+    // In a window apart its top line moves the window where nothing else takes the mouse.
+    if root.end-space > 0px: WindowMoveArea { x:0px; y:0px; width:root.width; height:Theme.line-height; }
     HorizontalLayout {
-        x:Theme.gap; y:0px; height:Theme.line-height;width:parent.width - 2*Theme.gap;alignment:start;spacing:Theme.gap;
-        Control {y:(Theme.line-height - self.height)/2;label:"‹"; invoke=>{BoardUi.command("back");}}
-        Control {y:(Theme.line-height - self.height)/2;label:"←"; invoke=>{BoardUi.command("prev");}}
-        Text {text:BoardUi.heading;font-size:Theme.form-size;font-weight:Theme.weight-semibold;color:Theme.strong;vertical-alignment:center;}
-        Control {y:(Theme.line-height - self.height)/2;label:"→"; invoke=>{BoardUi.command("next");}}
+        x:Theme.gap; y:0px; height:Theme.line-height;width:parent.width - 2*Theme.gap - root.end-space;alignment:start;spacing:Theme.gap;
+        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.head-back-icon;invoke=>{BoardUi.command("back");}}
+        Text {text:BoardUi.heading;font-family:Theme.hand-font;font-size:Theme.form-size;font-weight:Theme.title-weight;color:Theme.strong;vertical-alignment:center;}
+        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.prev-icon;key:true;invoke=>{BoardUi.command("prev");}}
+        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.next-icon;key:true;invoke=>{BoardUi.command("next");}}
 
         if BoardUi.editor==1 || BoardUi.editor==2: Control {y:(Theme.line-height - self.height)/2;label:BoardUi.draw-label;invoke=>{BoardUi.command("mode");}}
         if BoardUi.editor==2: Rectangle {
@@ -60,7 +85,7 @@ export component BoardView inherits Rectangle {
         }
     }
     ink-tools := InkTools {
-        visible:BoardUi.editor==2;x:root.stacked ? Theme.gap : root.width - self.width - Theme.gap;
+        visible:BoardUi.editor==2;x:root.stacked ? Theme.gap : root.width - self.width - Theme.gap - root.end-space;
         y:root.stacked ? Theme.line-height : (Theme.line-height - self.height)/2;
     }
     pane := Rectangle {
@@ -175,7 +200,8 @@ export component BoardView inherits Rectangle {
     if BoardUi.menu-open && BoardUi.ink-picker!="": InkPicker {
         x:parent.width - self.width - Theme.gap;y:root.height - root.footer - self.height - Theme.calendar-gap;
     }
-    if (BoardUi.menu-open && BoardUi.ink-picker=="") || BoardUi.prompt!="": ActionPopover {
+    // A group's name is written right in its label on the board, without this card.
+    if (BoardUi.menu-open && BoardUi.ink-picker=="") || (BoardUi.prompt!="" && BoardUi.naming-group<0): ActionPopover {
         // At the mouse after a right click (kept inside the window), else at the right over the footer.
         x:BoardUi.menu-compact ? max(Theme.gap,min(BoardUi.menu-x,parent.width - self.width - Theme.gap)) : parent.width - self.width - Theme.gap;
         y:BoardUi.menu-compact ? max(root.header,min(BoardUi.menu-y,root.height - root.footer - self.height - Theme.calendar-gap))

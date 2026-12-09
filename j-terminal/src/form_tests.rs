@@ -1128,6 +1128,31 @@ fn search_actions_choose_a_day_focus_its_values_and_use_shared_history() {
     t.form.search_edited("/Activities");
     assert_eq!(t.form.key(Key::Enter, NONE).focus, Some(Pane::Day));
     assert_eq!(t.form.pane.cursor, Some(day_view::Item::Activity("walk".into())));
+    // Strg+K on it: the activity's own lines on top (its tick, the timer, its time), titled with its name; the day's
+    // general actions under them.
+    t.form.toggle_menu();
+    let (title, items) = t.form.menu_items();
+    assert_eq!(title, "Spaziergang");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels[..3], ["Erledigt", "Timer starten", "Zeit zurücksetzen"]);
+    assert!(items[3..].iter().all(|item| item.section == 1) && labels.contains(&"Neue Aufgabe"), "{labels:?}");
+    assert_eq!(items[2].id.binding(), Some("day-activity-reset"), "Strg+Entf beside it.");
+    t.form.menu_choose(0);
+    let shown = t.form.day_shown().to_string();
+    assert!(t.form.snapshot.as_ref().unwrap().period.days[&shown].items["walk"].done, "Ticked from the actions.");
+    // On a rating: taking its value away on top (with Entf beside it), the general actions under it.
+    t.form.pane.cursor = Some(day_view::Item::Value("rating".into()));
+    let db = &mut t.form.journal.as_mut().unwrap().store;
+    let mut data: serde_json::Value = serde_json::from_str(&db.period_data().unwrap()).unwrap();
+    data["days"][&shown]["rating"] = serde_json::json!(7);
+    db.save_period_data(&data.to_string()).unwrap();
+    t.form.snapshot.as_mut().unwrap().reload(db).unwrap();
+    t.form.toggle_menu();
+    let (_, items) = t.form.menu_items();
+    assert_eq!((items[0].id, items[0].value.as_str(), items[0].id.fixed_keys()), (ActionId::ValueReset, "7", "Delete"));
+    assert!(items[1..].iter().all(|item| item.section == 1));
+    t.form.menu_choose(0);
+    assert!(t.form.snapshot.as_ref().unwrap().period.days[&shown].rating.is_none(), "The rating is gone.");
     t.form.search_edited("/Heute");
     t.form.choose_command(0);
     assert_eq!(t.form.day_shown(), date);
@@ -1265,15 +1290,17 @@ fn a_template_is_written_with_its_command_and_opened_with_its_name() {
     assert!(day(&t, "2026-11-18").is_empty(), "A template is no entry.");
     assert_eq!(t.form.templates.find("geburtstag").unwrap().title, "... hat Geburtstag");
 
-    // `#` finds it and opens a new entry on the day shown, its gap selected.
+    // `#` finds it and opens a new entry on the day shown, its gap a field of its own with the keyboard in it.
     t.form.show_day(d("2026-11-25"));
     t.form.search_edited("#geb");
     let commands = t.form.commands();
     assert_eq!((commands[0].name.as_str(), commands[0].detail.as_str()), ("#Geburtstag", "... hat Geburtstag"));
-    let effect = t.form.key(Key::Enter, NONE);
-    assert_eq!((t.form.field(), effect.select), (Field::Title, Some((0, 3))), "Typing fills the gap.");
-    assert!(t.form.view().rows.iter().any(|r| r.field == Field::Day.index()));
-    type_in(&mut t.form, "Anna hat Geburtstag");
+    t.form.key(Key::Enter, NONE);
+    let view = t.form.view();
+    assert_eq!((t.form.field(), view.fill_active), (Field::Title, Some(0)), "Typing fills the gap.");
+    assert_eq!(view.fill.len(), 2);
+    assert!(view.rows.iter().any(|r| r.field == Field::Day.index()));
+    t.form.gap_edited(0, "Anna");
     t.form.key(Key::Tab, NONE);
     assert_eq!(t.form.field(), Field::Day, "No gap left: Tab goes on.");
     t.form.key(Key::Enter, CTRL);
@@ -1303,17 +1330,48 @@ fn tab_goes_through_the_gaps_of_a_template_title_and_open_ones_fall_out() {
     t.form.templates.put(crate::templates::Template { name: "Vorlesung".into(), kind: "calendar".into(), title: "Vorlesung ... bei ... Uni".into(),
         start: Some(600), end: Some(690), ..Default::default() }).unwrap();
     t.form.search_edited("#Vorlesung");
-    let effect = t.form.key(Key::Enter, NONE);
-    assert_eq!(effect.select, Some((10, 13)));
-    type_in(&mut t.form, "Vorlesung Analysis bei ... Uni");
+    t.form.key(Key::Enter, NONE);
+    use crate::templates::Piece;
+    assert_eq!(t.form.view().fill, vec![Piece::Text("Vorlesung ".into()), Piece::Gap { hint: String::new(), value: String::new() },
+        Piece::Text(" bei ".into()), Piece::Gap { hint: String::new(), value: String::new() }, Piece::Text(" Uni".into())]);
+    t.form.gap_edited(0, "Analysis");
+    assert_eq!(t.form.view().calendar.layout.blocks.iter().filter(|b| b.fresh).map(|b| b.title.as_str()).next(), Some("Vorlesung Analysis bei Uni"),
+        "The calendar shows it as it will be.");
     let effect = t.form.key(Key::Tab, NONE);
-    assert_eq!((t.form.field(), effect.select), (Field::Title, Some((23, 26))), "Tab: the next gap.");
+    assert_eq!((t.form.field(), t.form.view().fill_active, effect.focus), (Field::Title, Some(1), Some(Pane::Entry)), "Tab: the next gap.");
+    t.form.key(Key::Tab, SHIFT);
+    assert_eq!(t.form.view().fill_active, Some(0), "Shift+Tab: back to the one before.");
     t.form.key(Key::Tab, NONE);
-    assert_eq!(t.form.field(), Field::Day, "After the last gap Tab goes on.");
+    t.form.key(Key::Tab, NONE);
+    assert_eq!((t.form.field(), t.form.view().fill_active), (Field::Day, None), "After the last gap Tab goes on.");
     t.form.key(Key::Enter, CTRL);
     let entries = day(&t, "2026-11-18");
     assert_eq!((entries[0].text.as_str(), entries[0].time.as_deref(), entries[0].end.as_deref()), ("Vorlesung Analysis bei Uni", Some("10:00"), Some("11:30")));
 }
+#[test]
+fn a_gap_shows_its_hint_and_esc_empties_the_gaps_again() {
+    let mut t = test();
+    t.form.close_entry();
+    t.form.templates.put(crate::templates::Template { name: "Treffen".into(), kind: "event".into(), title: "Treffen mit ...[Name]".into(), ..Default::default() }).unwrap();
+    t.form.search_edited("#Treffen");
+    t.form.key(Key::Enter, NONE);
+    use crate::templates::Piece;
+    assert_eq!(t.form.view().fill[1], Piece::Gap { hint: "Name".into(), value: String::new() });
+    t.form.gap_edited(0, "Anna");
+    assert_eq!(t.form.title(), "Treffen mit Anna");
+    let effect = t.form.key(Key::Escape, NONE);
+    assert_eq!(effect.focus, Some(Pane::Entry), "Esc takes back what was written; the gap keeps the keyboard.");
+    assert_eq!(t.form.view().fill[1], Piece::Gap { hint: "Name".into(), value: String::new() });
+    // Left open, the gap and its hint fall out.
+    t.form.key(Key::Enter, CTRL);
+    assert_eq!(day(&t, "2026-11-18")[0].text, "Treffen mit");
+    // Writing the template itself shows the gaps as written.
+    t.form.search_edited("/vorlage Treffen");
+    t.form.key(Key::Enter, NONE);
+    assert!(t.form.view().fill.is_empty());
+    assert_eq!(t.form.title(), "Treffen mit ...[Name]");
+}
+
 #[test]
 fn an_entry_from_a_template_repeats_from_the_day_chosen_not_the_day_it_was_made() {
     let mut t = test();
@@ -1644,4 +1702,113 @@ fn strg_k_while_writing_a_new_entry_writes_it_and_opens_its_actions() {
     let (title, items) = t.form.menu_items();
     assert_eq!(title, "Brief schreiben", "The actions are about it.");
     assert!(items.iter().any(|item| item.id == ActionId::Entry(day_pane::Action::Tag)));
+}
+#[test]
+fn f6_goes_through_the_calendar_as_creating_does_and_ctrl_e_switches_to_creating() {
+    use crate::day::{K, Mods as DayMods};
+    let mut t = test();
+    // On the 18th one entry without a time (at the side) and one at nine (in the hours), on the 20th one at six p.m.
+    for (title, date, time) in [("Einkaufen", "18.11.2026", None), ("Zahnarzt", "18.11.2026", Some("09:00")), ("Sport", "20.11.2026", Some("18:00"))] {
+        t.form.close_entry();
+        open(&mut t.form);
+        type_in(&mut t.form, title);
+        go(&mut t.form, Field::Day); type_in(&mut t.form, date);
+        if let Some(time) = time { go(&mut t.form, Field::Start); type_in(&mut t.form, time); }
+        t.form.key(Key::Enter, SHIFT);
+    }
+    t.form.close_entry();
+    let _ = t.form.view();
+    let plain = DayMods::default();
+    let ctrl = DayMods { ctrl: true, ..DayMods::default() };
+    let picked = |t: &Test| t.form.browsing().and_then(|b| b.entry.clone()).map(|(date, id)| {
+        day(t, &date.to_string()).into_iter().find(|e| e.id == id).unwrap().text
+    });
+    let at = |t: &Test| t.form.browsing().map(|b| b.day);
+
+    // F6: going through, not making an entry; on the side of the day shown, which is opened.
+    let effect = t.form.key(Key::Focus, NONE);
+    assert_eq!(effect.focus, Some(Pane::Calendar));
+    assert_eq!((at(&t), picked(&t)), (Some(d("2026-11-18")), None));
+    let view = t.form.view();
+    assert!(!view.entry_open && view.calendar.focus && view.calendar.picked.is_none());
+    assert!(view.calendar.layout.bands.iter().any(|band| band.date == d("2026-11-18") && band.open), "The day gone to is open.");
+
+    // The side: ↓ through what has no time, the days themselves between.
+    t.form.browse_key(K::Down, plain);
+    assert_eq!(picked(&t).as_deref(), Some("Einkaufen"));
+    assert!(t.form.view().calendar.picked.is_some(), "The entry chosen is marked in the calendar.");
+    assert!(matches!(&t.form.pane.cursor, Some(day_view::Item::Entry(_))), "The day view at the left has it chosen too.");
+    t.form.browse_key(K::Down, plain);
+    assert_eq!((at(&t), picked(&t)), (Some(d("2026-11-19")), None), "The appointment at nine is in the hours, not at the side.");
+    assert_eq!(t.form.day_shown(), d("2026-11-19"), "The day view follows.");
+    assert!(t.form.view().calendar.layout.bands.iter().any(|band| band.date == d("2026-11-19") && band.open));
+    t.form.browse_key(K::Up, plain);
+    assert_eq!((at(&t), picked(&t).as_deref()), (Some(d("2026-11-18")), Some("Einkaufen")));
+
+    // Tab: into the hours, at the next full hour (nothing there); ↓ through the appointments by their time.
+    t.form.browse_key(K::Tab, plain);
+    assert_eq!(t.form.browsing().map(|b| (b.hours, b.minute)), Some((true, 14 * 60)));
+    assert!(picked(&t).is_none());
+    assert!(t.form.view().calendar.layout.caret.is_some(), "The cursor in the hours, as when making an entry.");
+    t.form.browse_key(K::Down, plain);
+    assert_eq!(picked(&t).as_deref(), Some("Zahnarzt"));
+    assert_eq!(t.form.browsing().unwrap().minute / 60, 9, "The cursor goes to it.");
+    t.form.browse_key(K::Down, plain);
+    t.form.browse_key(K::Down, plain);
+    t.form.browse_key(K::Down, plain);
+    assert_eq!((at(&t), picked(&t).as_deref()), (Some(d("2026-11-20")), Some("Sport")));
+    // ←/→ an hour (Strg: a quarter); what is under the cursor is chosen.
+    t.form.browse_key(K::Left, plain);
+    assert_eq!((t.form.browsing().unwrap().minute, picked(&t)), (17 * 60, None));
+    t.form.browse_key(K::Right, ctrl);
+    assert_eq!(t.form.browsing().unwrap().minute, 17 * 60 + 15);
+    // Strg+↑/↓ go straight from day to day.
+    t.form.browse_key(K::Up, ctrl);
+    t.form.browse_key(K::Up, ctrl);
+    assert_eq!(at(&t), Some(d("2026-11-18")));
+    // At the side ←/→ go a week, Bild↓ a month, Pos1 to today.
+    t.form.browse_key(K::Tab, plain);
+    t.form.browse_key(K::Left, plain);
+    assert_eq!(at(&t), Some(d("2026-11-11")));
+    t.form.browse_key(K::PageDown, plain);
+    assert_eq!(at(&t), Some(d("2026-12-11")));
+    t.form.browse_key(K::Home, plain);
+    assert_eq!(at(&t), Some(d("2026-11-18")));
+
+    // Space switches the task chosen, as in the day view; the keyboard stays in the calendar.
+    t.form.browse_key(K::Down, plain);
+    let effect = t.form.browse_key(K::Space, plain);
+    assert!(day(&t, "2026-11-18").iter().any(|e| e.text == "Einkaufen" && e.done));
+    assert_ne!(effect.focus, Some(Pane::Day));
+    // Enter on an entry: it opens at the left, as a click on it.
+    t.form.browse_key(K::Tab, plain);
+    t.form.browse_key(K::Down, plain);
+    let effect = t.form.browse_key(K::Enter, plain);
+    assert_eq!(effect.focus, Some(Pane::Entry));
+    assert_eq!(t.form.editing.as_ref().map(|(_, e)| e.text.as_str()), Some("Zahnarzt"));
+    assert!(t.form.browsing().is_none());
+    t.form.close_entry();
+
+    // Strg+E: making an entry where the cursor is (in the hours: at its time), and back again.
+    // F6 again starts on the entry the day view still has chosen: the appointment, so in the hours at its time.
+    t.form.key(Key::Focus, NONE);
+    assert_eq!(picked(&t).as_deref(), Some("Zahnarzt"));
+    t.form.browse_key(K::Down, ctrl);
+    assert_eq!(t.form.browsing().map(|b| (b.day, b.hours, b.minute)), Some((d("2026-11-19"), true, 9 * 60)));
+    let effect = t.form.key(Key::CalendarMode, NONE);
+    assert_eq!(effect.focus, Some(Pane::Entry));
+    assert!(t.form.view().entry_open && t.form.view().calendar.focus && t.form.browsing().is_none());
+    assert!(value(&mut t.form, Field::Day).contains("19.11.2026"));
+    assert_eq!(value(&mut t.form, Field::Start), "09:00");
+    t.form.key(Key::Down, NONE);
+    let effect = t.form.key(Key::CalendarMode, NONE);
+    assert_eq!(effect.focus, Some(Pane::Calendar));
+    assert_eq!(t.form.browsing().map(|b| (b.day, b.hours)), Some((d("2026-11-20"), true)), "Back to going through, where the cursor was.");
+    assert!(!t.form.view().entry_open, "The form made for it closes again (nothing was written).");
+    // F6 or Esc: back where the keyboard was.
+    let effect = t.form.key(Key::Focus, NONE);
+    assert!(t.form.browsing().is_none() && effect.focus != Some(Pane::Calendar));
+    t.form.key(Key::Focus, NONE);
+    let effect = t.form.browse_key(K::Escape, plain);
+    assert!(t.form.browsing().is_none() && effect.focus != Some(Pane::Calendar));
 }

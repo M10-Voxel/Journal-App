@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Flower, KeyFace } from "flourish.slint";
 
 // A hint of the footer: what it does and its keys; `action` is what a click does (0 the main action, 1 the actions).
 export struct FooterHint { label: string, caps: [string], action: int }
@@ -13,24 +14,28 @@ export global KeyIcons {
 export component KeyCaps inherits HorizontalLayout {
     in property <[string]> caps;
     in property <bool> lit;
+    // Smaller caps (the smaller actions card of the docked terminal).
+    in property <bool> small;
     spacing: Theme.keycap-gap;
     alignment: end;
     for cap in root.caps: Rectangle {
         property <bool> symbol: cap == "↵" || cap == "⇧";
-        width: self.symbol ? Theme.keycap-min-width : max(Theme.keycap-min-width, cap-text.preferred-width + Theme.keycap-inset * 2);
-        height: Theme.keycap-height;
+        property <length> least: root.small ? Theme.keycap-small-height : Theme.keycap-min-width;
+        width: self.symbol ? self.least : max(self.least, cap-text.preferred-width + Theme.keycap-inset * 2);
+        height: root.small ? Theme.keycap-small-height : Theme.keycap-height;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.keycap-radius;
         border-width: Theme.border-width;
         background: root.lit ? Theme.keycap-lit-background : Theme.keycap-background;
         border-color: Theme.keycap-border;
+        drop-shadow-color: Theme.keycap-shadow; drop-shadow-offset-y: Theme.keycap-shadow-y;
         if cap == "↵" || cap == "⇧": Image {
-            width: Theme.keycap-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: root.small ? Theme.keycap-small-size : Theme.keycap-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             source: cap == "↵" ? KeyIcons.enter : KeyIcons.shift; colorize: root.lit ? Theme.strong : Theme.keycap-text;
         }
         cap-text := Text {
             text: cap == "↵" || cap == "⇧" ? "" : cap; color: root.lit ? Theme.strong : Theme.keycap-text;
-            font-size: Theme.keycap-size; font-weight: Theme.weight-medium;
+            font-family: Theme.hand-font; font-size: root.small ? Theme.keycap-small-size : Theme.keycap-size; font-weight: Theme.journal ? Theme.heading-weight : Theme.weight-medium;
             horizontal-alignment: center; vertical-alignment: center;
         }
     }
@@ -71,17 +76,23 @@ export component Footer inherits Rectangle {
             alignment: start;
             Rectangle {
                 width: Theme.footer-menu-size; height: self.width; y: (parent.height - self.height) / 2;
-                background: Theme.row-fill(root.menu-open, menu-touch.has-hover, menu-touch.pressed); animate background { duration: Theme.hover-time; }
+                background: Theme.journal ? transparent : Theme.row-fill(root.menu-open, menu-touch.has-hover, menu-touch.pressed); animate background { duration: Theme.hover-time; }
                 border-radius: Theme.block-radius;
                 accessible-role: button; accessible-label: root.menu-label;
                 accessible-action-default => { root.menu(); }
-                Rectangle {
+                // The journal look: the app's flower instead of the two lines; it lifts a little under the pointer.
+                if Theme.journal: Flower {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2 + (menu-touch.has-hover || root.menu-open ? -1px : 0px);
+                    opacity: menu-touch.has-hover || root.menu-open ? 1 : 0.85;
+                }
+                if !Theme.journal: Rectangle {
                     x: (parent.width - Theme.footer-icon-size) / 2;
                     y: (parent.height - Theme.footer-menu-line-gap) / 2 - Theme.footer-menu-stroke;
                     width: Theme.footer-icon-size; height: Theme.footer-menu-stroke;
                     border-radius: self.height / 2; background: root.menu-open || menu-touch.has-hover ? Theme.strong : Theme.muted;
                 }
-                Rectangle {
+                if !Theme.journal: Rectangle {
                     x: (parent.width - Theme.footer-icon-size) / 2;
                     y: (parent.height + Theme.footer-menu-line-gap) / 2;
                     width: Theme.footer-icon-size * 0.65; height: Theme.footer-menu-stroke;
@@ -123,9 +134,13 @@ export component Footer inherits Rectangle {
                 height: Theme.footer-hint-height;
                 y: (parent.height - self.height) / 2;
                 border-radius: Theme.block-radius;
-                background: Theme.row-fill(hint.action == 1 && root.actions-open, hint-touch.has-hover, hint-touch.pressed); animate background { duration: Theme.hover-time; }
+                background: Theme.journal ? transparent : Theme.row-fill(hint.action == 1 && root.actions-open, hint-touch.has-hover, hint-touch.pressed); animate background { duration: Theme.hover-time; }
                 accessible-role: button; accessible-label: hint.label;
                 accessible-action-default => { root.action(hint.action); }
+                // The journal look: under the pointer (or while its card is open) a key, as the app's buttons.
+                if Theme.journal && (hint-touch.has-hover || (hint.action == 1 && root.actions-open)): KeyFace {
+                    kind: hint.action == 1 && root.actions-open ? 1 : 0; hovered: hint-touch.has-hover;
+                }
                 hint-row := HorizontalLayout {
                     padding-left: Theme.footer-gap / 2; padding-right: Theme.footer-gap / 2; spacing: Theme.footer-gap;
                     Text { text: hint.label; color: hint.action == 0 || root.actions-open ? Theme.strong : Theme.muted; font-size: Theme.footer-size; font-weight: hint.action == 0 ? Theme.weight-medium : Theme.weight-normal; vertical-alignment: center; }
@@ -139,7 +154,8 @@ export component Footer inherits Rectangle {
     if status-touch.has-hover && status.preferred-width > status.width: Rectangle {
         x: Theme.gap; y: -self.height - Theme.calendar-gap; width: min(root.width - Theme.gap * 2, whole.preferred-width + Theme.gap * 2);
         height: whole.preferred-height + Theme.gap;
-        background: Theme.popover-background; border-radius: Theme.block-radius; border-width: Theme.border-width; border-color: Theme.popover-border;
+        background: Theme.popover-background; border-radius: Theme.block-radius; border-width: Theme.popover-border-width; border-color: Theme.popover-border;
+        drop-shadow-color: Theme.journal ? Theme.popover-shadow : transparent; drop-shadow-offset-x: Theme.popover-shadow-x; drop-shadow-offset-y: Theme.flat-shadow-y;
         whole := Text { x: Theme.gap; width: parent.width - Theme.gap * 2; text: status.text; color: status.color; font-size: Theme.footer-size; wrap: word-wrap; vertical-alignment: center; }
     }
 }

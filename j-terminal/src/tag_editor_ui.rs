@@ -9,17 +9,19 @@ impl App {
         let Some(journal) = self.state.journal.as_ref() else { return };
         let Some(tag) = journal.store.tags().ok().and_then(|tags| tags.into_iter().find(|t| t.id == id)) else { return };
         self.tag_editor = Some(Editor::new(&tag));
-        { let ui = self.bar.global::<TagEditorUi>(); ui.set_reset(ui.get_reset().wrapping_add(1)); }
+        // On the board it shows over the board (in its own window when docked); else over the terminal.
+        self.tag_window = if self.board.is_some() { self.page.clone_strong() } else { self.bar.clone_strong() };
+        { let ui = self.tag_window.global::<TagEditorUi>(); ui.set_reset(ui.get_reset().wrapping_add(1)); }
         self.draw_tag_editor();
-        self.bar.global::<TagEditorUi>().set_open(true);
+        self.tag_window.global::<TagEditorUi>().set_open(true);
     }
 
     pub(super) fn draw_tag_editor(&mut self) {
         let Some(editor) = &self.tag_editor else { return };
-        let ui = self.bar.global::<TagEditorUi>();
+        let ui = self.tag_window.global::<TagEditorUi>();
         let lang = self.state.language;
-        let theme = self.bar.global::<Theme>();
-        let scale = self.bar.window().scale_factor();
+        let theme = self.tag_window.global::<Theme>();
+        let scale = self.tag_window.window().scale_factor();
         ui.set_heading(texts::tags::heading(lang).into());
         ui.set_name_label(texts::tags::name(lang).into());
         ui.set_color_label(texts::tags::color(lang).into());
@@ -91,12 +93,12 @@ impl App {
     /// Esc (or kept): the editor closes; the tag shows as it is now wherever it is used.
     fn close_tag_editor(&mut self) {
         self.tag_editor = None;
-        self.bar.global::<TagEditorUi>().set_open(false);
+        self.tag_window.global::<TagEditorUi>().set_open(false);
         self.state.reload_tags();
         if let (Some(b), Some(journal)) = (self.board.as_mut(), self.state.journal.as_ref()) {
             if let Ok(tags) = journal.store.tags() { b.tags = tags; }
         }
-        if self.board.is_some() { self.draw_board(); board_ui::focus_board(&self.bar); }
+        if self.board.is_some() { self.draw_board(); board_ui::focus_board(&self.page); }
         else { self.draw(); self.bar.invoke_focus_line(); }
     }
 
@@ -116,7 +118,7 @@ pub(super) fn connect(bar: &Bar) {
     ui.on_query_edited(|text| with_app(|a| a.with_tag_editor(|e| e.set_query(&text))));
     ui.on_pick_icon(|i| with_app(|a| a.with_tag_editor(|e| e.set_icon(i.max(0) as usize))));
     ui.on_icons_scrolled(|line| with_app(|a| {
-        let (size, scale) = (a.bar.global::<Theme>().get_icon_size(), a.bar.window().scale_factor());
+        let (size, scale) = (a.tag_window.global::<Theme>().get_icon_size(), a.tag_window.window().scale_factor());
         a.tag_icons.scrolled(line, size, scale);
     }));
     ui.on_focus_part(|part| with_app(|a| a.with_tag_editor(|e| e.focus([Part::Name, Part::Field, Part::Swatches, Part::Hex, Part::Icons][part.clamp(0, 4) as usize]))));

@@ -305,6 +305,57 @@ fn dials_activities_and_timers_write_the_shared_data() {
 }
 
 #[test]
+fn an_activity_without_time_has_no_timer_and_strg_k_lists_what_an_activity_can_do() {
+    let mut t = t();
+    let mut data = t.period();
+    data["definitions"].as_array_mut().unwrap().push(serde_json::json!({ "id": "mag", "name": "Magnesium", "color": "#c69bff", "trackTime": false, "textField": true, "active": true }));
+    t.store.save_period_data(&data.to_string()).unwrap();
+    t.snapshot = Snapshot::load(&t.store, d("2026-11-19")).unwrap();
+    // Enter on an activity without time ticks it (and again takes the tick back); no timer starts, digits set no minutes.
+    t.pane.cursor = Some(Item::Activity("mag".into()));
+    t.press(K::Enter);
+    assert_eq!(t.period()["days"]["2026-11-19"]["items"]["mag"]["done"], serde_json::json!(true));
+    assert!(t.store.activity_timers().unwrap().is_empty(), "No timer without time.");
+    t.press(K::Char('5'));
+    t.press(K::Enter);
+    assert_eq!(t.period()["days"]["2026-11-19"]["items"]["mag"]["done"], serde_json::json!(false));
+    assert!(t.period()["days"]["2026-11-19"]["items"]["mag"].get("minutes").is_none());
+    assert!(t.store.activity_timers().unwrap().is_empty());
+    // Its actions: the note (it has one) and the tick, nothing of a timer.
+    let actions = |t: &mut T, id: &str| t.with(|pane, cx| pane.activity_actions(cx, id)).unwrap().1.into_iter().map(|line| line.action).collect::<Vec<_>>();
+    assert_eq!(actions(&mut t, "mag"), [ActivityAction::Note, ActivityAction::Done]);
+    // The note is written in the popover and kept with Enter.
+    t.with(|pane, cx| pane.activity_action(cx, "mag", ActivityAction::Note));
+    assert_eq!(t.side().map(|panel| panel.kind), Some(6), "The text field in the popover.");
+    t.pane.side_edited("vor dem Schlafen");
+    t.with(|pane, cx| pane.side_confirm(cx));
+    assert!(t.pane.side.is_none());
+    assert_eq!(t.period()["days"]["2026-11-19"]["items"]["mag"]["text"], serde_json::json!("vor dem Schlafen"));
+    // An activity with time: no note (it has none), the tick, the timer; stopping only while there is one; its time back.
+    assert_eq!(actions(&mut t, "read"), [ActivityAction::Done, ActivityAction::Timer, ActivityAction::Reset]);
+    t.with(|pane, cx| pane.activity_action(cx, "read", ActivityAction::Timer));
+    assert!(t.store.activity_timers().unwrap()["2026-11-19:read"].running());
+    assert_eq!(actions(&mut t, "read"), [ActivityAction::Done, ActivityAction::Timer, ActivityAction::Stop, ActivityAction::Reset]);
+    t.now += 30 * 60_000;
+    t.with(|pane, cx| pane.activity_action(cx, "read", ActivityAction::Stop));
+    t.pane.cursor = Some(Item::Activity("read".into()));
+    for c in "15".chars() { t.press(K::Char(c)); }
+    t.press(K::Enter);
+    let timer_entries = |t: &T| t.store.load_range("2026-11-01", "2026-11-30").unwrap().into_iter().flat_map(|day| day.entries)
+        .filter(|e| e.calendar_uid.as_deref().is_some_and(|uid| uid.starts_with("activity-time:"))).count();
+    assert_eq!(timer_entries(&t), 1);
+    // Another timer runs again; resetting (here with Strg+Entf) stops it and takes back everything: the minutes and every
+    // session in the calendar.
+    t.with(|pane, cx| pane.activity_action(cx, "read", ActivityAction::Timer));
+    t.now += 10 * 60_000;
+    t.pane.cursor = Some(Item::Activity("read".into()));
+    t.key(K::Delete, Mods { ctrl: true, ..Mods::default() });
+    assert!(t.store.activity_timers().unwrap().is_empty());
+    assert_eq!(timer_entries(&t), 0, "Every session of the day is gone.");
+    assert!(t.period()["days"]["2026-11-19"]["items"]["read"].get("minutes").is_none());
+}
+
+#[test]
 fn the_mouse_chooses_writes_and_opens_the_panel() {
     let mut t = t();
     t.alt('a'); t.typed("Lesen"); t.press(K::Escape);

@@ -25,6 +25,7 @@ impl Page {
             Self::Calendar => (["Kalender", "Calendar"], ["Wähle, welche Orientierungshilfen im Kalender erscheinen.", "Choose which guides appear in the calendar."], "calendar-days"),
             Self::Notebook => (["Notizblock", "Notebook"], ["Lege fest, wie du deine Notizen öffnest und bearbeitest.", "Choose how you open and edit notes."], "book-open-text"),
             Self::Features => (["Funktionen", "Features"], ["Was das Terminal zeigt. Ausgeschaltetes bleibt gespeichert und kommt beim Einschalten zurück.", "What the terminal shows. What is switched off stays saved and comes back when switched on."], "toggle-right"),
+            Self::InfoBar => crate::infobar::PAGE,
             Self::Activities => (["Aktivitäten", "Activities"], ["Deine tägliche Checkliste, wie in der Journal-App.", "Your daily checklist, as in the Journal app."], "activity"),
             Self::Values => (["Tageswerte", "Day values"], ["Tagesbewertung und eigene Werte wie Stress oder Schlaf.", "The daily rating and values of your own such as stress or sleep."], "gauge"),
             Self::Sync => (["Synchronisierung", "Sync"], ["Mit Google Drive zwischen deinen Geräten abgleichen, wie in der Journal-App.", "Sync between your devices through Google Drive, as in the Journal app."], "cloud-sync"),
@@ -77,9 +78,20 @@ use PreferenceKey::*;
 const NO_HEADING: Text = ["", ""];
 pub const GROUPS: &[Group] = &[
     Group { page: Page::General, heading: NO_HEADING, options: &[
+        OptionText { key: TerminalStyle, title: ["Terminal-Stil", "Terminal style"],
+            detail: ["Als Fenster oder oben am Bildschirmrand angedockt (Strg+Alt+Leertaste). Angedockt zeigt die Tagesansicht nur die Einträge; Strg und die Maus am oberen Rand öffnen es dort.",
+                "As a window, or docked at the top edge of the screen (Ctrl+Alt+Space). Docked, the day view shows the entries only; Ctrl and the mouse at the top edge open it there."],
+            choices: &[["Fenster", "Window"], ["Oben angedockt", "Docked at the top"]] },
+        OptionText { key: DockSlot, title: ["Position am oberen Rand", "Place on the top edge"],
+            detail: ["Wo das angedockte Terminal aufgeht.", "Where the docked terminal opens."],
+            choices: &[["Links", "Left"], ["Mitte", "Middle"], ["Rechts", "Right"]] },
         OptionText { key: WindowPosition, title: ["Fensterposition", "Window position"],
             detail: ["Öffnet das Terminal auf dem Bildschirm mit dem Mauszeiger.", "Place the terminal on the display that contains the pointer."],
             choices: &[["Oben zentriert", "Top center"], ["Bildschirmmitte", "Center of screen"]] },
+        OptionText { key: Look, title: ["Aussehen", "Look"],
+            detail: ["Ruhig und dunkel wie Raycast oder wie der Journal-Stil der App: Lavendelpapier, violette Tinte, Handschrift und Sticker – hell oder bei Nacht. Angedockt bleibt es beim Raycast-Stil.",
+                "Calm and dark as Raycast, or as the app's journal look: lavender paper, violet ink, handwriting and stickers – light or at night. Docked, it keeps the Raycast look."],
+            choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"]] },
     ] },
     Group { page: Page::General, heading: ["Darstellung", "Appearance"], options: &[
         OptionText { key: Language, title: ["Sprache", "Language"], detail: ["Anzeigesprache für J-TerminaL.", "Display language for J-TerminaL."],

@@ -110,6 +110,12 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Anmeldedienst nicht erreichbar", "Sign-in service unreachable"),
     ("Anmeldung konnte nicht erneuert oder abgeschlossen werden. Client-ID, App-Registrierung und Berechtigungen prüfen; gegebenenfalls erneut anmelden.",
         "The sign-in could not be renewed or completed. Check the client ID, app registration and permissions; sign in again if needed."),
+    ("Anmeldung konnte nicht erneuert oder abgeschlossen werden (Google: ", "The sign-in could not be renewed or completed (Google: "),
+    ("). Client-ID, App-Registrierung und Berechtigungen prüfen; gegebenenfalls erneut anmelden.", "). Check the client ID, app registration and permissions; sign in again if needed."),
+    ("Die Google-Anmeldung ist abgelaufen oder wurde widerrufen (bei einer App im Testbetrieb nach 7 Tagen). In F1 → Synchronisierung die Verbindung trennen und erneut verbinden.",
+        "The Google sign-in expired or was revoked (after 7 days for an app in testing). In F1 → Sync, disconnect and connect again."),
+    ("Google kennt die Client-ID oder das Client-Secret nicht (", "Google does not know the client ID or client secret ("),
+    ("). In F1 → Synchronisierung prüfen, ob es der OAuth-Client vom Typ Desktop-App ist, und erneut verbinden.", "). In F1 → Sync, check that it is the OAuth client of the Desktop app type, and connect again."),
     ("Keine dauerhafte Anmeldung erhalten. Offline-Zugriff in der App-Registrierung erlauben und erneut anmelden.", "No lasting sign-in received. Allow offline access in the app registration and sign in again."),
     ("Eine Google OAuth-Client-ID für Desktop-Apps eingeben", "Enter a Google OAuth client ID for desktop apps"),
     ("Anmeldeport 42813 ist belegt. Andere laufende Anmeldung schließen und erneut versuchen.", "Sign-in port 42813 is in use. Close the other running sign-in and try again."),
@@ -141,6 +147,20 @@ pub fn message(text: &str, language: super::Language) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_sign_in_says_why() {
+        use crate::drive::cloud::sign_in_error;
+        let expired = sign_in_error(400, r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#);
+        assert!(expired.contains("abgelaufen oder wurde widerrufen"), "{expired}");
+        assert_eq!(super::message(&expired, super::super::Language::En), "The Google sign-in expired or was revoked (after 7 days for an app in testing). In F1 → Sync, disconnect and connect again.");
+        let other = sign_in_error(400, r#"{"error":"invalid_scope","error_description":"Bad scope"}"#);
+        assert!(other.contains("(Google: HTTP 400, invalid_scope: Bad scope)"), "{other}");
+        assert_eq!(super::message(&other, super::super::Language::En),
+            "The sign-in could not be renewed or completed (Google: HTTP 400, invalid_scope: Bad scope). Check the client ID, app registration and permissions; sign in again if needed.");
+        assert!(sign_in_error(401, "{}").contains("(Google: HTTP 401)"));
+        assert!(super::message(&sign_in_error(401, r#"{"error":"invalid_client"}"#), super::super::Language::En).starts_with("Google does not know the client ID"));
+    }
+
     #[test]
     fn composed_messages_are_translated_whole() {
         let de = crate::drive::cloud::drive_error(403, r#"{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}"#);

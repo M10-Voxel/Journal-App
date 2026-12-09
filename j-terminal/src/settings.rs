@@ -20,6 +20,22 @@ pub enum Orientation { #[default] Auto, Horizontal, Vertical }
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayLanguage { #[default] Journal, German, English }
 
+/// How the terminal opens: as a window (centred or near the top), or docked at the top edge of the screen, at its own
+/// place there (`dock_slot`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalStyle { #[default] Window, Docked }
+
+/// How the terminal looks as a window (F1 → Aussehen): after Raycast, or the Journal app's journal look on lavender
+/// paper, light or at night. Docked it always looks as Raycast (`Theme.look`, theme.slint).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look { #[default] Raycast, Journal, JournalNight }
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::Raycast, Look::Journal, Look::JournalNight];
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Preferences {
@@ -53,6 +69,13 @@ pub struct Preferences {
     /// F1 → Synchronisierung: when this device syncs with Google Drive by itself, and how often (`interval`).
     pub sync_moment: crate::drive::schedule::Moment,
     pub sync_minutes: u32,
+    /// F1 → Info-Leiste: the bar at the top edge of the screen and what it shows.
+    pub info_bar: crate::infobar::Prefs,
+    /// F1 → Allgemein: the terminal as a window or docked at the top edge, and where there.
+    pub style: TerminalStyle,
+    pub dock_slot: crate::infobar::Slot,
+    /// F1 → Allgemein → Aussehen: the window's design.
+    pub look: Look,
 }
 
 impl Default for Preferences {
@@ -62,7 +85,9 @@ impl Default for Preferences {
             week_numbers: true, weekends: true, now_line: true, edit_notes: false, calendar_label_width: None,
             notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto,
             features: crate::features::Features::default(), features_set: false,
-            sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES }
+            sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
+            info_bar: crate::infobar::Prefs::default(), style: TerminalStyle::Window, dock_slot: crate::infobar::Slot::Center,
+            look: Look::Raycast }
     }
 }
 
@@ -85,6 +110,11 @@ impl Preferences {
     pub fn keeps_place(&self, away: Option<std::time::Duration>) -> bool {
         let unit = if self.reopen_minutes { 60 } else { 1 };
         self.reopen_stay && away.is_some_and(|away| away.as_secs() < u64::from(self.reopen_after) * unit)
+    }
+
+    /// The design the terminal is drawn in now (`Theme.look`): its own as a window, Raycast's docked.
+    pub fn effective_look(&self) -> Look {
+        if self.style == TerminalStyle::Docked { Look::Raycast } else { self.look }
     }
 
     pub fn effective_language(&self, journal: Language) -> Language {
@@ -110,6 +140,10 @@ impl Preferences {
             PreferenceKey::ReopenUnit => self.reopen_minutes.into(),
             PreferenceKey::SyncMoment => self.sync_moment.index() as i32,
             PreferenceKey::SyncMinutes => self.sync_minutes as i32,
+            PreferenceKey::InfoNowSlot => self.info_bar.now_slot.index() as i32,
+            PreferenceKey::TerminalStyle => self.style as i32,
+            PreferenceKey::DockSlot => self.dock_slot.index() as i32,
+            PreferenceKey::Look => self.look as i32,
         }
     }
 
@@ -124,6 +158,10 @@ impl Preferences {
             K::SyncMoment => self.sync_moment = *crate::drive::schedule::MOMENTS.get(usize::try_from(index).ok()?)?,
             K::SyncMinutes => self.sync_minutes = u32::try_from(index).ok()
                 .filter(|n| (crate::drive::schedule::MIN_MINUTES..=crate::drive::schedule::MAX_MINUTES).contains(n))?,
+            K::InfoNowSlot => self.info_bar.now_slot = *crate::infobar::Slot::ALL.get(usize::try_from(index).ok()?)?,
+            K::TerminalStyle => self.style = *[TerminalStyle::Window, TerminalStyle::Docked].get(usize::try_from(index).ok()?)?,
+            K::DockSlot => self.dock_slot = *crate::infobar::Slot::ALL.get(usize::try_from(index).ok()?)?,
+            K::Look => self.look = *Look::ALL.get(usize::try_from(index).ok()?)?,
             _ if !(0..=1).contains(&index) => return None,
             K::WindowPosition => self.center_window = checked,
             K::ReturnToday => self.return_today = checked,
@@ -154,8 +192,8 @@ pub fn write_json(path: &Path, values: &impl Serialize) -> io::Result<()> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, Activities, Values, Sync }
-const PAGES: [Page; 9] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::Activities, Page::Values, Page::Sync];
+pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, InfoBar, Activities, Values, Sync }
+const PAGES: [Page; 10] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::InfoBar, Page::Activities, Page::Values, Page::Sync];
 
 impl Page {
     /// The page of the period data it shows (its own panel instead of options).
@@ -218,8 +256,11 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
         let heading = tr(group.heading, language);
         let mut first = true;
         for option in group.options {
-            // How long it stays only matters while it stays at all.
+            // How long it stays only matters while it stays at all; where it docks only while it docks.
             if matches!(option.key, PreferenceKey::ReopenAfter | PreferenceKey::ReopenUnit) && !prefs.reopen_stay { continue; }
+            if option.key == PreferenceKey::DockSlot && prefs.style != TerminalStyle::Docked { continue; }
+            // The window's position and look only matter as a window.
+            if matches!(option.key, PreferenceKey::WindowPosition | PreferenceKey::Look) && prefs.style == TerminalStyle::Docked { continue; }
             let (title, detail) = (tr(option.title, language), tr(option.detail, language));
             let index = prefs.index(option.key);
             let choices: Vec<_> = option.choices.iter().map(|t| tr(*t, language)).collect();
@@ -237,6 +278,7 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
         }
     }
     if location.page == Page::Features || searching { rows.extend(feature_rows(&prefs.features, language, &query)); }
+    if location.page == Page::InfoBar || searching { rows.extend(crate::infobar::rows(&prefs.info_bar, bindings, language, &query)); }
     if location.page == Page::Keyboard || searching {
         rows.extend(shortcuts::rows(bindings, language, &location.query).into_iter().map(|row| SettingsRow {
             starts_group: !row.heading.is_empty(), heading: row.heading.into(), id: row.id.into(),
@@ -354,6 +396,22 @@ mod tests {
         // Searching finds them by the view and the part.
         let found = super::rows(&Location { page: Page::General, query: "Woche Notiz".into() }, &prefs, &shortcuts::Bindings::default(), Language::De);
         assert!(found.iter().any(|row| row.id == "feature:week:note"));
+    }
+
+    #[test]
+    fn the_look_is_the_windows_own_and_raycasts_docked() {
+        let mut prefs = Preferences { look: Look::JournalNight, ..Default::default() };
+        assert_eq!(prefs.effective_look(), Look::JournalNight);
+        let general = Location::default();
+        let bindings = shortcuts::Bindings::default();
+        let look = |prefs: &Preferences| rows(&general, prefs, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::Look);
+        assert_eq!(look(&prefs).map(|row| row.value.to_string()).as_deref(), Some("Journal (Nacht)"));
+        prefs.style = TerminalStyle::Docked;
+        assert_eq!(prefs.effective_look(), Look::Raycast, "Docked: always Raycast.");
+        assert!(look(&prefs).is_none(), "Docked, the look is not offered.");
+        // Kept in the profile by name.
+        let json = serde_json::to_string(&Preferences { look: Look::Journal, ..Default::default() }).unwrap();
+        assert!(json.contains(r#""look":"journal""#));
     }
 
     #[test]

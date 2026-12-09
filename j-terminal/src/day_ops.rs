@@ -200,6 +200,12 @@ pub fn toggle_activity(data: &mut Value, date: &str, activity: &str) {
     record.insert("done".into(), json!(!done));
 }
 
+/// An activity's note of the day (`text`; empty removes it).
+pub fn set_activity_text(data: &mut Value, date: &str, activity: &str, text: &str) {
+    let record = activity_record(data, date, activity);
+    if text.trim().is_empty() { record.remove("text"); } else { record.insert("text".into(), json!(text)); }
+}
+
 /// The minutes typed for an activity (none removes them); typing time ticks it, as in the app.
 pub fn set_minutes(data: &mut Value, date: &str, activity: &str, minutes: Option<i64>) {
     let record = activity_record(data, date, activity);

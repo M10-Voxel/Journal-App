@@ -81,16 +81,18 @@ impl App {
                 self.draw();
             }
             Ok(mut b) => {
+                // Docked, the board has a window of its own.
+                if docked() { self.open_apart(); }
                 #[cfg(windows)]
-                super::board_pointer::configure(&self.bar, true);
-                b.width = self.bar.get_content_width().max(260.);
+                super::board_pointer::configure(&self.page, true);
+                b.width = self.page.get_content_width().max(260.);
                 if let Some(p) = self.board_path("j-terminal-ink.json") {
                     if let Ok(bytes) = std::fs::read(p) {
                         b.ink.prefs = serde_json::from_slice(&bytes).unwrap_or_default();
                     }
                 }
                 self.board = Some(b);
-                let bar = self.bar.clone_strong();
+                let bar = self.page.clone_strong();
                 let ui = bar.global::<BoardUi>();
                 let pad = bar.global::<Theme>().get_padding();
                 ui.set_zoom(1.);
@@ -117,11 +119,18 @@ impl App {
                     })
                     .collect(),
                 ));
-                ui.set_back_icon(self.bar.global::<JournalIcons>().get_left_icon());
-                self.bar.invoke_dismiss_preview();
+                let (theme, scale) = (bar.global::<Theme>(), bar.window().scale_factor());
+                ui.set_back_icon(crate::icon_image("journal-left", theme.get_label_icon_size(), scale));
+                ui.set_head_back_icon(crate::icon_image("arrow-left", theme.get_day_tag_icon_size(), scale));
+                ui.set_prev_icon(crate::icon_image("chevron-left", theme.get_day_tag_icon_size(), scale));
+                ui.set_next_icon(crate::icon_image("chevron-right", theme.get_day_tag_icon_size(), scale));
+                self.page.invoke_dismiss_preview();
+                // The notes floating on the desktop show what the board has now (they are read only here and after saving).
+                self.refresh_floating();
                 self.draw_board();
                 ui.invoke_viewport("reveal".into());
-                focus(&self.bar.global::<BoardUi>());
+                focus(&self.page.global::<BoardUi>());
+                self.focus_apart();
             }
         }
     }
@@ -136,7 +145,7 @@ impl App {
         if let Some(b) = &mut self.board {
             b.message = msg.clone();
         }
-        self.bar.global::<BoardUi>().set_message(msg.into());
+        self.page.global::<BoardUi>().set_message(msg.into());
     }
     pub(super) fn flush_board(&mut self) -> Result<(), String> {
         if let (Some(b), Some(j)) = (&mut self.board, &mut self.state.journal) {
@@ -153,7 +162,7 @@ impl App {
             return;
         };
         let disabled = !self.state.board_scopes.as_ref().is_some_and(|s| s.contains(&b.period));
-        if !self.bar.global::<BoardUi>().get_operation().is_empty() && !disabled {
+        if !self.page.global::<BoardUi>().get_operation().is_empty() && !disabled {
             return;
         }
         let due = b.changed.is_some_and(|t| t.elapsed() >= Duration::from_millis(400));
@@ -162,6 +171,8 @@ impl App {
                 self.board_error(e);
                 return;
             }
+            // Saved: the floating notes take it over.
+            if due { self.refresh_floating(); }
             if disabled {
                 self.close_board();
                 return;
@@ -183,6 +194,8 @@ impl App {
                     } else if b.changed.is_none() && b.selected_card().is_some() {
                         b.edit(b.editor);
                     }
+                    // Changed elsewhere (the Journal app): the floating notes too.
+                    self.refresh_floating();
                     self.draw_board();
                 }
             }
@@ -190,11 +203,11 @@ impl App {
     }
     pub(super) fn close_board(&mut self) {
         #[cfg(windows)]
-        super::board_pointer::configure(&self.bar, false);
+        super::board_pointer::configure(&self.page, false);
         self.board_maximize(false);
         self.board = None;
         self.board_images.clear();
-        let ui = self.bar.global::<BoardUi>();
+        let ui = self.page.global::<BoardUi>();
         ui.invoke_cancel_gesture();
         ui.set_opened(false);
         ui.set_menu_open(false);
@@ -208,6 +221,7 @@ impl App {
         ui.set_attachment(Default::default());
         ui.set_title("".into());
         ui.set_body("".into());
+        self.release_apart();
         self.draw();
         self.bar.invoke_focus_search();
     }
@@ -217,31 +231,31 @@ impl App {
             return;
         }
         b.maximized = on;
-        self.bar.global::<BoardUi>().set_maximized(on);
-        self.bar.window().with_winit_window(|win| {
+        self.page.global::<BoardUi>().set_maximized(on);
+        self.page.window().with_winit_window(|win| {
             if on {
                 if let (Ok(position), Some(m)) = (win.outer_position(), win.current_monitor()) {
                     b.restore = Some((
                         position.x,
                         position.y,
-                        self.bar.get_screen_width(),
-                        self.bar.get_screen_height(),
+                        self.page.get_screen_width(),
+                        self.page.get_screen_height(),
                     ));
                     let area = placement::work_area(screen_for_monitor(m));
-                    self.bar.set_screen_width((area.width as f64 / area.scale) as f32);
-                    self.bar.set_screen_height((area.height as f64 / area.scale) as f32);
+                    self.page.set_screen_width((area.width as f64 / area.scale) as f32);
+                    self.page.set_screen_height((area.height as f64 / area.scale) as f32);
                     win.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(area.left, area.top));
                 }
             } else if let Some((x, y, w, h)) = b.restore.take() {
-                self.bar.set_screen_width(w);
-                self.bar.set_screen_height(h);
+                self.page.set_screen_width(w);
+                self.page.set_screen_height(h);
                 win.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
             }
         });
     }
     pub(super) fn render_canvas(&self) {
         let Some(b) = &self.board else { return };
-        let ui = self.bar.global::<BoardUi>();
+        let ui = self.page.global::<BoardUi>();
         ui.set_ink_zoom(b.ink_zoom);
         ui.set_ink_pan_x(b.ink.pan[0]);
         ui.set_ink_pan_y(b.ink.pan[1]);
@@ -258,8 +272,8 @@ impl App {
     }
     pub(super) fn draw_board(&mut self) {
         let Some(b) = &self.board else { return };
-        let ui = self.bar.global::<BoardUi>();
-        let t = self.bar.global::<Theme>();
+        let ui = self.page.global::<BoardUi>();
+        let t = self.page.global::<Theme>();
         let l = self.state.language;
         ui.set_opened(true);
         ui.set_editor(b.editor.into());
@@ -328,6 +342,7 @@ impl App {
                 .map_or("", |s| label(s.split(':').next().unwrap_or(s), l))
                 .into(),
         );
+        ui.set_prompt_kind(b.prompt.as_deref().map_or("", |s| s.split(':').next().unwrap_or(s)).into());
         let placed = b.placed();
         ui.set_hint(
             label(
@@ -439,10 +454,20 @@ impl App {
                 auto_height: (is_link || (c["kind"] == "note" && c["mode"] != "ink"))
                     && c["boards"][b.key()]["h"].as_f64().or(c["h"].as_f64()).unwrap_or(0.) <= 0.,
                 group: *membership.get(&p.id).unwrap_or(&-1),
-                pin: match text(c, "kind") {
-                    "link" => t.get_board_green_pin(),
-                    "image" => t.get_board_blue_pin(),
-                    _ => t.get_board_pin(),
+                pin: if t.get_journal() {
+                    // The journal look: the pin in a sticker colour that stands apart from its paper (journal-look.css).
+                    match (text(c, "kind"), text(c, "paper")) {
+                        ("image", _) | (_, "pink") => t.get_mint(),
+                        ("link", _) => t.get_violet(),
+                        (_, "blue" | "green") => t.get_pink(),
+                        _ => t.get_violet(),
+                    }
+                } else {
+                    match text(c, "kind") {
+                        "link" => t.get_board_green_pin(),
+                        "image" => t.get_board_blue_pin(),
+                        _ => t.get_board_pin(),
+                    }
                 },
                 detail: if c["kind"] == "image" {
                     format!("AVIF · {} KB", c["size"].as_u64().unwrap_or(0).div_ceil(1024)).into()
@@ -508,7 +533,7 @@ impl App {
     }
     fn run_board(&mut self, cmd: &str) {
         let Some(b) = &mut self.board else { return };
-        self.bar.global::<BoardUi>().invoke_cancel_gesture();
+        self.page.global::<BoardUi>().invoke_cancel_gesture();
         let before = (b.editor, b.menu_page.clone(), b.prompt.clone());
         let parent = b.menu_page.clone();
         if cmd == "dismiss" {
@@ -530,13 +555,13 @@ impl App {
             b.menu_page.clear();
             b.menu_history.clear();
             b.pin_at = None;
-            self.bar.global::<BoardUi>().set_menu_compact(false);
+            self.page.global::<BoardUi>().set_menu_compact(false);
         }
         b.menu_query.clear();
         let changed = before != (b.editor, b.menu_page.clone(), b.prompt.clone());
         let reveal = before.0 != b.editor || matches!(cmd, "prev" | "next") || (cmd == "reset-view" && b.editor != 2);
         self.draw_board();
-        let ui = self.bar.global::<BoardUi>();
+        let ui = self.page.global::<BoardUi>();
         if opens_page {
             ui.set_menu_reset(ui.get_menu_reset().wrapping_add(1));
         }
@@ -559,13 +584,13 @@ impl App {
         b.menu_page.clear();
         b.prompt = None;
         self.run_board(previous.as_deref().unwrap_or("dismiss"));
-        focus(&self.bar.global::<BoardUi>());
+        focus(&self.page.global::<BoardUi>());
     }
     fn draw_board_menu(&mut self) {
         let Some(b) = &mut self.board else { return };
-        let ui = self.bar.global::<BoardUi>();
+        let ui = self.page.global::<BoardUi>();
         let lang = self.state.language;
-        let theme = self.bar.global::<Theme>();
+        let theme = self.page.global::<Theme>();
         let picking_tag = b.menu_page == "tag";
         ui.set_tag_open(picking_tag);
         ui.set_ink_picker(
@@ -596,14 +621,14 @@ impl App {
                         row == b.menu_at,
                         texts::form_texts(lang).no_tag,
                     );
-                    picker_row(&self.bar, &data, theme.get_label_icon_size())
+                    picker_row(&self.page, &data, theme.get_label_icon_size())
                 })
                 .collect();
             b.visible_choices = choices.into_iter().map(|i| i.map_or(0, |n| n + 1)).collect();
             let mut rows: Vec<_> = rows;
             b.new_choice = crate::tag_edit::creatable(&b.tags, &b.menu_query).map(|name| {
                 let selected = b.menu_at == rows.len();
-                rows.push(picker_row(&self.bar, &day::new_row(texts::tags::make_tag(&name, lang), selected), theme.get_label_icon_size()));
+                rows.push(picker_row(&self.page, &day::new_row(texts::tags::make_tag(&name, lang), selected), theme.get_label_icon_size()));
                 b.visible_choices.push(b.menu.len());
                 format!("new-tag:{name}")
             });
@@ -693,7 +718,7 @@ impl App {
                         },
                         value: if key == "width" { cmd[6..].into() } else { "".into() },
                         has_icon: true,
-                        icon: icon_image(icon, theme.get_label_icon_size(), self.bar.window().scale_factor()),
+                        icon: icon_image(icon, theme.get_label_icon_size(), self.page.window().scale_factor()),
                         caps: if compact { Default::default() } else { strings(shortcuts::caps(keys)) },
                         danger: matches!(key, "delete" | "delete-group" | "confirm" | "unpin"),
                         has_color: color.is_some(),
@@ -736,7 +761,7 @@ impl App {
         let select = b.selected.clone();
         let c = b.selected_card().cloned().unwrap_or(Value::Null);
         let labels = |ids: &[&str]| ids.iter().map(|s| (s.to_string(), label(s, l).to_string())).collect();
-        let value = self.bar.global::<BoardUi>().get_value().to_string();
+        let value = self.page.global::<BoardUi>().get_value().to_string();
         b.menu.clear();
         b.menu_at = 0;
         b.message.clear();
@@ -794,12 +819,12 @@ impl App {
             "new-menu" => {
                 // The surface picker supplies the precise world coordinate. The footer places the note
                 // in the nearest free spot inside the currently visible part of the board.
-                let ui = self.bar.global::<BoardUi>();
-                if b.pin_at.is_none() && self.bar.get_board_viewport_w() > 0. {
-                    let pad = self.bar.global::<Theme>().get_padding();
+                let ui = self.page.global::<BoardUi>();
+                if b.pin_at.is_none() && self.page.get_board_viewport_w() > 0. {
+                    let pad = self.page.global::<Theme>().get_padding();
                     let left = ui.get_left() + pad;
                     let top = ui.get_top() + pad;
-                    let columns = ((self.bar.get_board_viewport_w() / ui.get_zoom()) / 264.)
+                    let columns = ((self.page.get_board_viewport_w() / ui.get_zoom()) / 264.)
                         .floor()
                         .max(1.) as usize;
                     let boxes: Vec<_> = (0..ui.get_tiles().row_count())
@@ -840,7 +865,7 @@ impl App {
             }
             "image" => choose_image(b.pin_at),
             "copy-url" if c["kind"] == "link" => {
-                let ui = self.bar.global::<BoardUi>();
+                let ui = self.page.global::<BoardUi>();
                 ui.set_copy_value(text(&c, "url").into());
                 ui.set_copy_request(ui.get_copy_request().wrapping_add(1));
             }
@@ -1063,12 +1088,12 @@ impl App {
                         b.ink.pan = [0., 0.];
                         b.ink_zoom = 1.;
                     } else {
-                        let center = [self.bar.get_board_canvas_w() / 2., self.bar.get_board_canvas_h() / 2.];
-                        b.navigate_ink(if cmd == "zoom-in" { 1.2 } else { 1. / 1.2 }, center, center, self.bar.get_board_canvas_scale());
+                        let center = [self.page.get_board_canvas_w() / 2., self.page.get_board_canvas_h() / 2.];
+                        b.navigate_ink(if cmd == "zoom-in" { 1.2 } else { 1. / 1.2 }, center, center, self.page.get_board_canvas_scale());
                     }
                 }
             }
-            "zoom-in" | "zoom-out" | "reset-view" => self.bar.global::<BoardUi>().invoke_viewport(cmd.into()),
+            "zoom-in" | "zoom-out" | "reset-view" => self.page.global::<BoardUi>().invoke_viewport(cmd.into()),
             "paper-next" => {
                 let next = match text(&c, "paper") {
                     "blue" => "green",
@@ -1156,7 +1181,7 @@ impl App {
             "refresh-preview" if c["kind"] == "link" => fetch_link_preview(select.clone(), text(&c, "url").to_string()),
             "link" | "rename" | "group-name" | "custom-color" | "custom-size" | "spacing" => {
                 if cmd == "link" { b.link_draft = None; }
-                self.bar.global::<BoardUi>().set_value(match cmd {
+                self.page.global::<BoardUi>().set_value(match cmd {
                     "group-name" => text(&c, "groupName").into(),
                     "rename" => text(&c, "title").into(),
                     "custom-size" => b.ink.prefs.size.to_string().into(),
@@ -1173,7 +1198,7 @@ impl App {
                     "link" => {
                         let url = notebook::web_address(&value).ok_or(label("invalid", l))?;
                         b.link_draft = Some(url);
-                        self.bar.global::<BoardUi>().set_value("".into());
+                        self.page.global::<BoardUi>().set_value("".into());
                         b.prompt = Some("link-title".into());
                         return Ok(());
                     }
@@ -1285,7 +1310,7 @@ impl App {
             }
             _ if cmd.starts_with("scope:") => {
                 b.prompt = Some(format!("date:{}", &cmd[6..]));
-                self.bar.global::<BoardUi>().set_value(b.date.to_string().into());
+                self.page.global::<BoardUi>().set_value(b.date.to_string().into());
             }
             _ if cmd.starts_with("copy:") => {
                 if let Some((group, id)) = cmd[5..].split_once(':') {
@@ -1380,7 +1405,7 @@ impl App {
         b.menu_history.clear();
         b.ink.selected.clear();
         self.draw_board();
-        focus(&self.bar.global::<BoardUi>());
+        focus(&self.page.global::<BoardUi>());
         Ok(())
     }
     fn board_key(&mut self, raw: &str, mask: i32, repeat: bool) -> bool {
@@ -1392,7 +1417,7 @@ impl App {
         if repeat && (escape || enter) {
             return true;
         }
-        let bar = self.bar.clone_strong();
+        let bar = self.page.clone_strong();
         let ui = bar.global::<BoardUi>();
         if escape && !ui.get_operation().is_empty() {
             ui.invoke_cancel_gesture();
@@ -1488,7 +1513,7 @@ impl App {
                     }
                     // From the keyboard the actions open in their usual place.
                     if matches!(cmd, "actions" | "new-menu") {
-                        self.bar.global::<BoardUi>().set_menu_compact(false);
+                        self.page.global::<BoardUi>().set_menu_compact(false);
                     }
                     self.run_board(cmd);
                 }
@@ -1580,7 +1605,7 @@ impl App {
             self.render_canvas();
             return;
         }
-        let scale = self.bar.get_board_canvas_scale();
+        let scale = self.page.get_board_canvas_scale();
         let (x, y) = (x / scale, y / scale);
         if phase == 0 {
             if b.pending_ink.is_some() {
@@ -1603,7 +1628,7 @@ impl App {
         } else if !b.ink_dirty {
             // Take the newest coalesced input immediately before the next native paint.
             b.ink_dirty = true;
-            self.bar.window().request_redraw();
+            self.page.window().request_redraw();
         }
     }
     pub(super) fn paint_pending_ink(&mut self) {
@@ -1613,9 +1638,9 @@ impl App {
     }
     pub(super) fn ink_camera(&mut self, factor: f32, from: [f32; 2], to: [f32; 2]) {
         if let Some(b) = self.board.as_mut().filter(|b| b.editor == 2 && !b.ink.down && b.menu.is_empty() && b.prompt.is_none()) {
-            b.navigate_ink(factor, from, to, self.bar.get_board_canvas_scale());
+            b.navigate_ink(factor, from, to, self.page.get_board_canvas_scale());
             self.render_canvas();
-            self.bar.window().request_redraw();
+            self.page.window().request_redraw();
         }
     }
     pub(super) fn finish_board_stroke(&mut self) {
@@ -1687,10 +1712,10 @@ impl App {
                         1
                     };
                     b.edit(mode);
-                    let _ = a.bar.show();
-                    a.bar.window().with_winit_window(|w| w.focus_window());
+                    let _ = a.page.show();
+                    a.page.window().with_winit_window(|w| w.focus_window());
                     a.draw_board();
-                    focus(&a.bar.global::<BoardUi>());
+                    focus(&a.page.global::<BoardUi>());
                 }
             });
         });
@@ -1754,7 +1779,7 @@ pub fn connect(bar: &Bar) {
                 if let Some(b) = &mut a.board {
                     b.pin_at = None;
                 }
-                a.bar.global::<BoardUi>().set_menu_compact(false);
+                a.page.global::<BoardUi>().set_menu_compact(false);
             }
             if s == "back" && a.board.as_ref().is_some_and(|b| !b.menu.is_empty()) {
                 a.run_board("dismiss");
@@ -1804,7 +1829,7 @@ pub fn connect(bar: &Bar) {
     ui.on_menu_back(|| with_app(|a| a.board_menu_back()));
     ui.on_tool(|i, cmd| {
         with_app(|a| {
-            let ui = a.bar.global::<BoardUi>();
+            let ui = a.page.global::<BoardUi>();
             let Some(tile) = ui.get_tiles().row_data(i as usize) else {
                 return;
             };
@@ -1830,7 +1855,7 @@ pub fn connect(bar: &Bar) {
             let Some(b) = a.board.as_mut().filter(|b| b.editor == 1) else {
                 return;
             };
-            let ui = a.bar.global::<BoardUi>();
+            let ui = a.page.global::<BoardUi>();
             let i = ui.get_selected() as usize;
             let tiles = ui.get_tiles();
             let Some(mut tile) = tiles.row_data(i) else { return };
@@ -1852,7 +1877,7 @@ fn choose_image(position: Option<(f32, f32)>) {
     #[cfg(windows)]
     slint::Timer::single_shot(Duration::ZERO, move || {
         let Some((bar, period, date)) =
-            with_app_value(|a| a.board.as_ref().map(|b| (a.bar.clone_strong(), b.period, b.date)))
+            with_app_value(|a| a.board.as_ref().map(|b| (a.page.clone_strong(), b.period, b.date)))
         else {
             return;
         };

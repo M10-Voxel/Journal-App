@@ -41,6 +41,7 @@ struct Group {
 const GROUPS: &[Group] = &[
     Group { name: ["Allgemein", "General"], shortcuts: &[
         binding!("window-toggle", SYSTEM, "Ctrl+Alt+Space", "J-TerminaL ein- oder ausblenden", "Show or hide J-TerminaL"),
+        binding!("infobar-toggle", SYSTEM, "Ctrl+Alt+I", "Info-Leiste „Jetzt“ öffnen oder schließen (wenn in F1 eingeschaltet)", "Open or close the info bar \"Now\" (when switched on in F1)"),
         binding!("settings", WINDOW, "F1", "Einstellungen öffnen oder schließen", "Open or close settings"),
         binding!("day-actions", WINDOW, "Ctrl+K", "Aktionen öffnen oder schließen", "Open or close the actions"),
         fixed!("Home / End", "Im ungefilterten Aktionsmenü zur ersten oder letzten Aktion springen", "Jump to the first or last action when the menu search is empty"),
@@ -89,6 +90,7 @@ const GROUPS: &[Group] = &[
         fixed!("Enter", "Aktivitätstimer starten oder pausieren", "Start or pause the activity timer"),
         binding!("day-timer-stop", DAY, "Shift+Enter", "Aktivitätstimer stoppen", "Stop the activity timer"),
         fixed!("0–9, Enter", "Minuten für eine Aktivität nachtragen", "Enter minutes for an activity"),
+        binding!("day-activity-reset", DAY, "Ctrl+Delete", "Zeit einer Aktivität zurücksetzen (Minuten und Timer-Zeiten im Kalender)", "Reset an activity's time (minutes and the timer's time in the calendar)"),
     ] },
     Group { name: ["Eintragsformular", "Entry form"], shortcuts: &[
         fixed!("/Entry, Enter", "Eintragsformular öffnen", "Open the entry form"),
@@ -109,14 +111,21 @@ const GROUPS: &[Group] = &[
         fixed!("Esc", "Geöffnete Auswahl schließen oder zum vorherigen Schritt zurück", "Close the picker or return to the previous step"),
     ] },
     Group { name: ["Kalender", "Calendar"], shortcuts: &[
-        binding!("calendar-focus", SEARCH | FORM, "F6", "Zum Kalender wechseln", "Move to the calendar"),
-        fixed!("Tab", "Zwischen ganzen Tagen und Stunden wechseln", "Switch between whole days and hours"),
-        fixed!("↑ / ↓", "Einen Tag zurück oder weiter", "Go back or forward a day"),
-        fixed!("← / →", "Eine Woche oder Stunde zurück oder weiter", "Go back or forward a week or hour"),
-        fixed!("Ctrl+← / Ctrl+→", "In den Stunden um eine Viertelstunde wechseln", "Move by fifteen minutes in the hours"),
-        fixed!("Shift+↑ / ↓ / ← / →", "Tag- oder Zeitbereich erweitern", "Extend the date or time range"),
-        fixed!("PgUp / PgDn / Home", "Voriger Monat / nächster Monat / heute", "Previous month / next month / today"),
-        fixed!("Enter / Esc", "Datum oder Bereich übernehmen / zurück", "Apply date or range / go back"),
+        binding!("calendar-focus", WINDOW, "F6", "In den Kalender wechseln und wieder zurück (Durchgehen)", "Move into the calendar and back (browse)"),
+        binding!("calendar-mode", WINDOW, "Ctrl+E", "Im Kalender zwischen Durchgehen und Erstellen wechseln", "In the calendar, switch between browsing and creating"),
+        fixed!("Tab", "Zwischen ganzen Tagen und Stunden wechseln (beide Modi)", "Switch between whole days and hours (both modes)"),
+        fixed!("↑ / ↓", "Durchgehen: Eintrag für Eintrag (Tagesseite oder Stunden), über die Tage hinweg", "Browse: entry by entry (side of the day or hours), across the days"),
+        fixed!("Ctrl+↑ / Ctrl+↓", "Durchgehen: direkt zum vorigen oder nächsten Tag", "Browse: straight to the previous or next day"),
+        fixed!("← / →", "Eine Woche zurück oder weiter, in den Stunden eine Stunde (beide Modi)", "A week back or forward, an hour in the hours (both modes)"),
+        fixed!("Ctrl+← / Ctrl+→", "In den Stunden um eine Viertelstunde wechseln (beide Modi)", "Move by fifteen minutes in the hours (both modes)"),
+        fixed!("PgUp / PgDn / Home", "Voriger Monat / nächster Monat / heute (beide Modi)", "Previous month / next month / today (both modes)"),
+        fixed!("Enter", "Durchgehen: Eintrag links öffnen oder Tag in der Tagesansicht zeigen", "Browse: open the entry at the left or show the day in the day view"),
+        fixed!("Space", "Durchgehen: Status der ausgewählten Aufgabe umschalten", "Browse: toggle the selected task's status"),
+        fixed!("F3 / Ctrl+K", "Durchgehen: Vorschau oder Aktionen des ausgewählten Eintrags", "Browse: preview or actions of the selected entry"),
+        fixed!("Esc", "Durchgehen: zurück, wo die Tastatur vorher war", "Browse: back to where the keyboard was"),
+        fixed!("↑ / ↓", "Erstellen: einen Tag zurück oder weiter", "Create: go back or forward a day"),
+        fixed!("Shift+↑ / ↓ / ← / →", "Erstellen: Tag- oder Zeitbereich erweitern", "Create: extend the date or time range"),
+        fixed!("Enter / Esc", "Erstellen: Datum oder Bereich übernehmen / zurück", "Create: apply date or range / go back"),
         fixed!("Wheel / Ctrl+Wheel", "Kalender scrollen / Tageshöhe ändern", "Scroll the calendar / change day height"),
         fixed!("Ctrl+Shift+Wheel / Shift+Wheel", "Stundenraster zoomen / horizontal verschieben", "Zoom the hour grid / pan horizontally"),
     ] },
@@ -334,6 +343,9 @@ impl Bindings {
 
     pub fn system_hotkey(&self) -> HotKey { self.effective("window-toggle").expect("default global hotkey") }
     pub fn default_system_hotkey(&self) -> HotKey { self.defaults["window-toggle"] }
+    /// A global shortcut by its id (`infobar-toggle`), as set and by default.
+    pub fn global(&self, id: &str) -> Option<HotKey> { self.effective(id) }
+    pub fn default_global(&self, id: &str) -> Option<HotKey> { self.defaults.get(id).copied() }
     pub fn register_system_hotkey(&self, mut register: impl FnMut(HotKey) -> bool) -> Option<HotKey> {
         let preferred = self.system_hotkey();
         if register(preferred) { return Some(preferred); }
@@ -491,6 +503,13 @@ pub fn rows(bindings: &Bindings, language: Language, query: &str) -> Vec<Row> {
 /// The keys of an action as they are set now ("Strg+Umschalt+N"); empty for an unknown id.
 pub fn keys(bindings: &Bindings, id: &str, language: Language) -> String {
     bindings.effective(id).map(|key| label(key, language)).unwrap_or_default()
+}
+
+/// Keys that are not in the settings ("Delete", "Space", "Enter") as they are called in `language`; what cannot be read
+/// stays as it is ("Esc").
+pub fn fixed(keys: &str, language: Language) -> String {
+    if keys.is_empty() { return String::new(); }
+    HotKey::from_str(keys).map(|key| label(key, language)).unwrap_or_else(|_| keys.to_owned())
 }
 
 /// Keys as caps, one per key ("Strg+Umschalt+Enter" → Strg, ⇧, ↵), as Raycast shows them.

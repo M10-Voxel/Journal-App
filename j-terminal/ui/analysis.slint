@@ -271,6 +271,8 @@ component Card inherits Rectangle {
 }
 
 export component AnalysisView inherits Rectangle {
+    // Room kept free at the right of the top line (× of a window apart).
+    in property <length> end-space;
     background: Theme.background;
     forward-focus: keys;
     property <int> focus-request: AnalysisUi.focus-request;
@@ -320,15 +322,17 @@ export component AnalysisView inherits Rectangle {
         }
     }
 
+    // In a window apart its top line moves the window where nothing else takes the mouse.
+    if root.end-space > 0px: WindowMoveArea { x: 0px; y: 0px; width: root.width; height: Theme.line-height; }
     // The head: back, the period before, its name, the period after; at the right the four kinds of period.
     HorizontalLayout {
-        x: Theme.gap; y: 0px; height: Theme.line-height; width: parent.width - 2 * Theme.gap; spacing: Theme.gap;
+        x: Theme.gap; y: 0px; height: Theme.line-height; width: parent.width - 2 * Theme.gap - root.end-space; spacing: Theme.gap;
         Word { y: (Theme.line-height - self.height) / 2; label: "‹"; invoke => { AnalysisUi.command("back"); } }
         Word { y: (Theme.line-height - self.height) / 2; label: "←"; invoke => { AnalysisUi.command("prev"); } }
         VerticalLayout {
             alignment: center; horizontal-stretch: 0;
             Text { text: AnalysisUi.eyebrow; color: Theme.muted; font-size: Theme.analysis-eyebrow-size; }
-            Text { text: AnalysisUi.heading; color: Theme.strong; font-size: Theme.analysis-heading-size; font-weight: Theme.weight-semibold; }
+            Text { text: AnalysisUi.heading; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.analysis-heading-size; font-weight: Theme.title-weight; }
         }
         Word { y: (Theme.line-height - self.height) / 2; label: "→"; invoke => { AnalysisUi.command("next"); } }
         Rectangle { horizontal-stretch: 1; }
@@ -348,7 +352,7 @@ export component AnalysisView inherits Rectangle {
             // Bewertungen: the daily rating and the day values over time.
             VerticalLayout {
                 height: Theme.analysis-section-height; alignment: center;
-                Text { text: AnalysisUi.ratings-title; color: Theme.strong; font-size: Theme.analysis-section-size; font-weight: Theme.weight-semibold; }
+                Text { text: AnalysisUi.ratings-title; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.analysis-section-size; font-weight: Theme.title-weight; }
                 Text { text: AnalysisUi.ratings-hint; color: Theme.muted; font-size: Theme.small-size; }
             }
             chart-box := Rectangle {
@@ -390,7 +394,7 @@ export component AnalysisView inherits Rectangle {
             // Aktivitäten im Überblick: the time and the days of each activity.
             VerticalLayout {
                 height: Theme.analysis-section-height; alignment: center;
-                Text { text: AnalysisUi.activities-title; color: Theme.strong; font-size: Theme.analysis-section-size; font-weight: Theme.weight-semibold; }
+                Text { text: AnalysisUi.activities-title; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.analysis-section-size; font-weight: Theme.title-weight; }
                 Text { text: AnalysisUi.activities-hint; color: Theme.muted; font-size: Theme.small-size; }
             }
             if AnalysisUi.no-activities != "": Text { text: AnalysisUi.no-activities; color: Theme.muted; font-size: Theme.small-size; }

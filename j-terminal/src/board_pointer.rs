@@ -190,16 +190,16 @@ unsafe extern "system" fn pointer(hwnd: HWND, msg: u32, wp: usize, lp: isize, id
             cancel(a);
             return true;
         }
-        let scale = a.bar.window().scale_factor();
-        let sheet_scale = a.bar.get_board_canvas_scale();
-        let origin = (a.bar.get_board_canvas_x(), a.bar.get_board_canvas_y());
+        let scale = a.page.window().scale_factor();
+        let sheet_scale = a.page.get_board_canvas_scale();
+        let origin = (a.page.get_board_canvas_x(), a.page.get_board_canvas_y());
         let local = |mut p: POINT| {
             ScreenToClient(hwnd, &mut p);
             (p.x as f32 / scale - origin.0, p.y as f32 / scale - origin.1)
         };
         let (x, y) = local(info.ptPixelLocation);
         if msg == WM_POINTERDOWN
-            && (x < 0. || y < 0. || x >= a.bar.get_board_canvas_w() || y >= a.bar.get_board_canvas_h())
+            && (x < 0. || y < 0. || x >= a.page.get_board_canvas_w() || y >= a.page.get_board_canvas_h())
         {
             return false;
         }

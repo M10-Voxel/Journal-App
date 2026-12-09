@@ -108,8 +108,9 @@ export component TagEditor inherits Rectangle {
         x: root.anchor-right - self.width - Theme.gap;
         y: clamp(root.anchor-bottom - self.height - Theme.calendar-gap, Theme.gap, root.height - self.height - Theme.gap);
         background: Theme.popover-background; border-radius: Theme.popover-radius;
-        border-width: Theme.border-width; border-color: Theme.popover-border;
-        drop-shadow-blur: Theme.popover-shadow-blur; drop-shadow-color: Theme.popover-shadow; drop-shadow-offset-y: Theme.block-radius;
+        border-width: Theme.popover-border-width; border-color: Theme.popover-border;
+        drop-shadow-blur: Theme.popover-shadow-blur; drop-shadow-color: Theme.popover-shadow;
+        drop-shadow-offset-x: Theme.popover-shadow-x; drop-shadow-offset-y: Theme.popover-shadow-y;
         clip: true;
         TouchArea {}
         keys := FocusScope {
@@ -129,7 +130,7 @@ export component TagEditor inherits Rectangle {
             HorizontalLayout {
                 height: Theme.section-height + Theme.popover-padding; padding-top: Theme.popover-padding; spacing: Theme.gap;
                 Rectangle { width: Theme.tag-dot; height: self.width; y: (parent.height - self.height) / 2; border-radius: self.width / 2; background: TagEditorUi.color; }
-                Text { text: TagEditorUi.heading; color: Theme.muted; font-size: Theme.section-size; font-weight: Theme.weight-medium; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: TagEditorUi.heading; color: Theme.heading-color; font-family: Theme.hand-font; font-size: Theme.section-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 Text { text: TagEditorUi.icon-name; color: Theme.placeholder; font-size: Theme.section-size; vertical-alignment: center; overflow: elide; max-width: Theme.side-value-width; }
             }
             name-input := EditorInput {

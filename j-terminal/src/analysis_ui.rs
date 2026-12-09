@@ -36,19 +36,22 @@ impl App {
         let date = self.state.day_shown();
         // From a week … year at the left: the analysis of that period.
         if let Some(mode) = self.state.view.period() { self.analysis.mode = mode; }
+        // Docked, it has a window of its own.
+        if docked() { self.open_apart(); }
         self.analysis.open = true;
         self.analysis.date = Some(date);
         self.analysis.cursor = None;
         self.analysis.focus = 0;
         self.bar.invoke_dismiss_preview();
         self.draw_analysis();
-        let ui = self.bar.global::<AnalysisUi>();
+        let ui = self.page.global::<AnalysisUi>();
         ui.set_focus_request(ui.get_focus_request().wrapping_add(1));
+        self.focus_apart();
     }
 
     pub(super) fn close_analysis(&mut self) {
         self.analysis.open = false;
-        let ui = self.bar.global::<AnalysisUi>();
+        let ui = self.page.global::<AnalysisUi>();
         ui.set_opened(false);
         // The models go with the view (the window stays small in the background).
         ui.set_legend(ModelRc::default());
@@ -58,6 +61,7 @@ impl App {
         ui.set_columns(ModelRc::default());
         ui.set_labels(ModelRc::default());
         ui.set_cards(ModelRc::default());
+        self.release_apart();
         self.draw();
         self.bar.invoke_focus_search();
     }
@@ -76,7 +80,7 @@ impl App {
         let view = self.state.analysis(date, self.analysis.mode, self.analysis.cursor, self.analysis.focus, &self.analysis.hidden);
         self.analysis.graphs = 1 + view.cards.len();
         self.analysis.keys = view.chart.legend.iter().map(|item| item.key.clone()).collect();
-        let ui = self.bar.global::<AnalysisUi>();
+        let ui = self.page.global::<AnalysisUi>();
         ui.set_eyebrow(view.eyebrow.into());
         ui.set_heading(view.heading.into());
         ui.set_modes(model(tx::MODES[l].iter().map(|m| (*m).into()).collect()));

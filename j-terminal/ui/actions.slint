@@ -20,6 +20,8 @@ component PopoverSearch inherits Rectangle {
     in property <bool> sideways;
     // Above the list (the compact card): the dividing line below it.
     in property <bool> on-top;
+    // The smaller card (the docked terminal): smaller text and icon.
+    in property <bool> small;
     callback edited(string);
     callback hand-on(string, int);
     pure function mods(shift: bool, control: bool, alt: bool) -> int { return (shift ? 1 : 0) + (control ? 2 : 0) + (alt ? 4 : 0); }
@@ -29,20 +31,20 @@ component PopoverSearch inherits Rectangle {
     Rectangle { y: root.on-top ? parent.height - Theme.border-width : 0px; height: Theme.border-width; background: Theme.divider; }
     Image {
         x: Theme.popover-inset + Theme.popover-padding;
-        y: (parent.height - self.height) / 2; width: Theme.label-icon-size; height: self.width;
+        y: (parent.height - self.height) / 2; width: root.small ? Theme.menu-small-icon : Theme.label-icon-size; height: self.width;
         source: JournalIcons.search-icon; colorize: Theme.muted;
     }
     TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
     if input.text == "": Text {
         x: input.x; width: input.width; height: parent.height;
-        text: root.placeholder; color: Theme.placeholder; font-size: Theme.row-size; vertical-alignment: center;
+        text: root.placeholder; color: Theme.placeholder; font-size: root.small ? Theme.menu-small-text : Theme.row-size; vertical-alignment: center;
     }
     input := TextInput {
-        x: Theme.popover-inset + Theme.popover-padding + Theme.label-icon-size + Theme.gap;
+        x: Theme.popover-inset + Theme.popover-padding + (root.small ? Theme.menu-small-icon : Theme.label-icon-size) + Theme.gap;
         width: parent.width - self.x - Theme.popover-inset; height: parent.height;
         accessible-label: root.placeholder;
         text: root.initial; single-line: true; vertical-alignment: center;
-        color: Theme.strong; font-size: Theme.row-size;
+        color: Theme.strong; font-size: root.small ? Theme.menu-small-text : Theme.row-size;
         selection-background-color: Theme.selection; selection-foreground-color: Theme.strong;
         init => { if root.visible { self.focus(); } }
         edited => { root.edited(self.text); }
@@ -118,8 +120,15 @@ export component ActionPopover inherits Rectangle {
 
     // Opened by a right click: smaller lines, the search on top, no keys.
     in property <bool> compact;
-    private property <length> line-height: root.compact ? Theme.compact-row-height : Theme.side-row-height;
-    private property <length> search-height: root.compact ? Theme.compact-search-height : Theme.popover-search-height;
+    // The smaller card of the docked terminal: everything smaller, the keys too.
+    in property <bool> small;
+    private property <length> line-height: root.compact ? Theme.compact-row-height : root.small ? Theme.menu-small-row-height : Theme.side-row-height;
+    private property <length> search-height: root.compact ? Theme.compact-search-height : root.small ? Theme.menu-small-search-height : Theme.popover-search-height;
+    private property <length> text-size: root.small ? Theme.menu-small-text : Theme.row-size;
+    private property <length> value-size: root.small ? Theme.menu-small-value : Theme.small-size;
+    private property <length> head-size: root.small ? Theme.menu-small-value : Theme.section-size;
+    private property <length> head-height: root.small ? Theme.menu-small-section-height : Theme.section-height;
+    private property <length> icon-size: root.small ? Theme.menu-small-icon : Theme.label-icon-size;
     in property <bool> menu-can-back;
     in property <int> search-reset;
     changed search-reset => { search.reset(); if root.searching { search.grab(); } }
@@ -129,11 +138,12 @@ export component ActionPopover inherits Rectangle {
     height: min(Theme.popover-max-height, content.preferred-height);
     background: Theme.popover-background;
     border-radius: Theme.popover-radius;
-    border-width: Theme.border-width;
+    border-width: Theme.popover-border-width;
     border-color: Theme.popover-border;
     drop-shadow-blur: Theme.popover-shadow-blur;
     drop-shadow-color: Theme.popover-shadow;
-    drop-shadow-offset-y: Theme.block-radius;
+    drop-shadow-offset-x: Theme.popover-shadow-x;
+    drop-shadow-offset-y: Theme.popover-shadow-y;
     clip: true;
     // Clicks inside stay inside.
     TouchArea {}
@@ -144,21 +154,21 @@ export component ActionPopover inherits Rectangle {
         // The heading: what the actions are about, or the picker's name (a click: back to the actions). The compact
         // card shows it only where it leads back.
         if !root.app-menu && (!root.compact || root.side-open || root.menu-can-back): Rectangle {
-            height: Theme.section-height + Theme.popover-padding;
+            height: root.head-height + Theme.popover-padding;
             HorizontalLayout {
                 padding-left: Theme.popover-inset + Theme.popover-padding; padding-right: Theme.popover-inset; padding-top: Theme.popover-padding;
                 spacing: Theme.gap; alignment: start;
                 if root.side-open || root.menu-can-back: Image {
-                    width: Theme.label-icon-size; height: Theme.label-icon-size; y: (parent.height - self.height) / 2;
+                    width: root.icon-size; height: root.icon-size; y: (parent.height - self.height) / 2;
                     source: root.icon-back; colorize: back-touch.has-hover ? Theme.strong : Theme.muted;
                 }
                 Text {
                     text: root.side-open ? root.side-heading : root.menu-title;
-                    color: Theme.muted; font-size: Theme.section-size; font-weight: Theme.weight-medium;
+                    color: Theme.heading-color; font-family: Theme.hand-font; font-size: root.head-size; font-weight: Theme.heading-weight;
                     vertical-alignment: center; overflow: elide;
                 }
                 if root.side-open && root.side-title != "": Text {
-                    text: "· " + root.side-title; color: Theme.placeholder; font-size: Theme.section-size;
+                    text: "· " + root.side-title; color: Theme.placeholder; font-size: root.head-size;
                     vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
                 }
             }
@@ -198,8 +208,8 @@ export component ActionPopover inherits Rectangle {
                     if row.section != "" && i > 0: HorizontalLayout {
                         padding-left: Theme.popover-inset;
                         Text {
-                            height: Theme.section-height - Theme.gap; vertical-alignment: center;
-                            text: row.section; color: Theme.muted; font-size: Theme.section-size; font-weight: Theme.weight-medium;
+                            height: root.head-height - Theme.gap; vertical-alignment: center;
+                            text: row.section; color: Theme.heading-color; font-family: Theme.hand-font; font-size: root.head-size; font-weight: Theme.heading-weight;
                         }
                     }
                     Rectangle {
@@ -211,26 +221,26 @@ export component ActionPopover inherits Rectangle {
                         HorizontalLayout {
                             padding-left: Theme.popover-inset; padding-right: Theme.popover-inset; spacing: Theme.gap;
                             if row.has-icon: Image {
-                                width: Theme.label-icon-size; height: Theme.label-icon-size; y: (parent.height - self.height) / 2; source: row.icon;
+                                width: root.icon-size; height: root.icon-size; y: (parent.height - self.height) / 2; source: row.icon;
                                 colorize: row.danger ? Theme.error : row.has-color ? row.color : row.on ? Theme.strong : Theme.muted;
                             }
                             Text {
-                                text: row.label; color: row.danger ? Theme.error : Theme.strong; font-size: Theme.row-size;
+                                text: row.label; color: row.danger ? Theme.error : Theme.strong; font-size: root.text-size;
                                 vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
                             }
                             if row.value != "": Text {
-                                text: row.value; color: Theme.muted; font-size: Theme.small-size; vertical-alignment: center;
+                                text: row.value; color: Theme.muted; font-size: root.value-size; vertical-alignment: center;
                                 overflow: elide; max-width: Theme.side-value-width;
                             }
                             if row.on && row.value == "": Rectangle { width: Theme.tag-dot - 2px; height: self.width; y: (parent.height - self.height) / 2; border-radius: self.width / 2; background: Theme.strong; }
-                            if !root.compact: KeyCaps { caps: row.caps; lit: i == root.menu-pick; }
+                            if !root.compact: KeyCaps { caps: row.caps; lit: i == root.menu-pick; small: root.small; }
                         }
                         menu-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.menu-choose(i); } }
                     }
                 }
                 if root.menu-rows.length == 0: Text {
                     height: root.line-height; vertical-alignment: center;
-                    text: root.menu-empty; color: Theme.placeholder; font-size: Theme.row-size;
+                    text: root.menu-empty; color: Theme.placeholder; font-size: root.text-size;
                 }
             }
         }
@@ -260,12 +270,12 @@ export component ActionPopover inherits Rectangle {
                     accessible-action-default => { root.side-choose(i); }
                     HorizontalLayout {
                         padding-left: Theme.popover-inset; padding-right: Theme.popover-inset; spacing: Theme.gap;
-                        if line.has-icon: Image { width: Theme.label-icon-size; height: Theme.label-icon-size; y: (parent.height - self.height) / 2; source: line.icon;
+                        if line.has-icon: Image { width: root.icon-size; height: root.icon-size; y: (parent.height - self.height) / 2; source: line.icon;
                             colorize: line.danger ? Theme.error : line.has-color ? line.color : line.on ? Theme.strong : Theme.muted; }
                         if !line.has-icon && line.has-color: Rectangle { width: Theme.tag-dot; height: Theme.tag-dot; y: (parent.height - self.height) / 2; border-radius: self.width / 2; background: line.color; }
-                        Text { text: line.label; color: line.danger ? Theme.error : line.on || line.selected ? Theme.strong : Theme.text; font-size: Theme.row-size; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        if line.value != "": Text { text: line.value; color: Theme.muted; font-size: Theme.small-size; vertical-alignment: center; overflow: elide; max-width: Theme.side-value-width; }
-                        if line.on: Text { text: "✓"; color: Theme.strong; font-size: Theme.row-size; vertical-alignment: center; }
+                        Text { text: line.label; color: line.danger ? Theme.error : line.on || line.selected ? Theme.strong : Theme.text; font-size: root.text-size; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if line.value != "": Text { text: line.value; color: Theme.muted; font-size: root.value-size; vertical-alignment: center; overflow: elide; max-width: Theme.side-value-width; }
+                        if line.on: Text { text: "✓"; color: Theme.strong; font-size: root.text-size; vertical-alignment: center; }
                     }
                     line-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-choose(i); } }
                 }
@@ -273,7 +283,7 @@ export component ActionPopover inherits Rectangle {
         }
         // Icons: a grid.
         if root.side-open && root.side-kind == 2: Flickable {
-            height: min(Theme.popover-max-height - Theme.section-height - Theme.popover-search-height - Theme.popover-padding * 2,
+            height: min(Theme.popover-max-height - root.head-height - root.search-height - Theme.popover-padding * 2,
                 Math.ceil(root.side-rows.length / Theme.side-icon-columns) * Theme.side-icon-cell) + Theme.popover-padding;
             content-height: Math.ceil(root.side-rows.length / Theme.side-icon-columns) * Theme.side-icon-cell + Theme.popover-padding;
             property <length> grid-x: (self.width - Theme.side-icon-columns * Theme.side-icon-cell) / 2;
@@ -315,10 +325,10 @@ export component ActionPopover inherits Rectangle {
         if root.side-open && root.side-kind == 5: HorizontalLayout {
             padding-left: Theme.popover-inset + Theme.popover-padding; padding-right: Theme.popover-inset + Theme.popover-padding;
             spacing: Theme.gap; height: Theme.side-row-height;
-            Image { width: Theme.label-icon-size; height: Theme.label-icon-size; y: (parent.height - self.height) / 2; source: root.icon-back; colorize: Theme.muted;
+            Image { width: root.icon-size; height: root.icon-size; y: (parent.height - self.height) / 2; source: root.icon-back; colorize: Theme.muted;
                 TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-month(-1); } } }
-            Text { text: root.side-month-title; color: Theme.strong; font-size: Theme.row-size; font-weight: Theme.weight-medium; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
-            Image { width: Theme.label-icon-size; height: Theme.label-icon-size; y: (parent.height - self.height) / 2; source: root.icon-forward; colorize: Theme.muted;
+            Text { text: root.side-month-title; color: Theme.strong; font-size: root.text-size; font-weight: Theme.weight-medium; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+            Image { width: root.icon-size; height: root.icon-size; y: (parent.height - self.height) / 2; source: root.icon-forward; colorize: Theme.muted;
                 TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-month(1); } } }
         }
         if root.side-open && root.side-kind == 5: Rectangle {
@@ -326,7 +336,7 @@ export component ActionPopover inherits Rectangle {
             property <length> grid-x: (self.width - Theme.side-cell * 7) / 2;
             for name[w] in root.side-weekdays: Text {
                 x: parent.grid-x + w * Theme.side-cell; y: 0px; width: Theme.side-cell; height: Theme.side-cell;
-                text: name; color: w >= 5 ? (w == 5 ? Theme.saturday : Theme.sunday) : Theme.placeholder; font-size: Theme.small-size; horizontal-alignment: center; vertical-alignment: center;
+                text: name; color: w >= 5 ? (w == 5 ? Theme.saturday : Theme.sunday) : Theme.placeholder; font-size: root.value-size; horizontal-alignment: center; vertical-alignment: center;
             }
             for cell[i] in root.side-cells: Rectangle {
                 x: parent.grid-x + Math.mod(i, 7) * Theme.side-cell + Theme.side-cell-inset; y: (Math.floor(i / 7) + 1) * Theme.side-cell + Theme.side-cell-inset;
@@ -335,7 +345,7 @@ export component ActionPopover inherits Rectangle {
                 background: cell.picked ? Theme.accent : cell.pending ? Theme.selection : cell.cursor ? Theme.row-selection : cell-touch.has-hover && !cell.disabled ? Theme.hover : transparent;
                 border-width: cell.cursor || cell.today ? Theme.border-width : 0px; border-color: cell.cursor ? Theme.field-focus : Theme.accent;
                 Text {
-                    text: cell.label; font-family: Theme.write-font; font-size: Theme.row-size; horizontal-alignment: center; vertical-alignment: center;
+                    text: cell.label; font-family: Theme.write-font; font-size: root.text-size; horizontal-alignment: center; vertical-alignment: center;
                     color: cell.picked ? Theme.ground : cell.own || cell.disabled || !cell.in-month ? Theme.placeholder : cell.today ? Theme.accent : Theme.text;
                 }
                 cell-touch := TouchArea { enabled: !cell.disabled; mouse-cursor: MouseCursor.default; clicked => { root.side-day(i); } }
@@ -350,14 +360,14 @@ export component ActionPopover inherits Rectangle {
                 background: take-touch.has-hover ? Theme.row-selection-strong : Theme.row-selection;
                 HorizontalLayout {
                     padding-left: Theme.popover-inset; padding-right: Theme.popover-inset; spacing: Theme.gap;
-                    Text { text: root.side-confirm-text; color: Theme.strong; font-size: Theme.row-size; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: root.side-confirm-text; color: Theme.strong; font-size: root.text-size; vertical-alignment: center; horizontal-stretch: 1; }
                     KeyCaps { caps: ["↵"]; }
                 }
                 take-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-confirm(); } }
             }
         }
         if root.side-open && root.side-kind == 8: HorizontalLayout {
-            padding:Theme.popover-padding;spacing:Theme.gap;height:Theme.popover-search-height;
+            padding:Theme.popover-padding;spacing:Theme.gap;height:root.search-height;
             TextInput {text:root.side-text;single-line:true;color:Theme.strong;
                 horizontal-stretch:1;vertical-alignment:center;init=>{self.focus();self.select-all();}
                 // A following question (a link's title after its address) starts from its own value.
@@ -395,6 +405,7 @@ export component ActionPopover inherits Rectangle {
     // The search: of the actions, or of the tags and icons. One field that stays (and keeps the keyboard) while
     // the card goes from the actions into a picker and back; it starts empty each time. On top in the compact card.
     search := PopoverSearch {
+            small: root.small;
         x: 0px; width: root.width; y: root.compact ? 0px : root.height - self.height;
         visible: root.searching; on-top: root.compact;
         height: root.searching ? root.search-height : 0px;

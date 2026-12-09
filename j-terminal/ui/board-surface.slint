@@ -2,6 +2,7 @@ import { InkSheet, BoardGlyph } from "board-ink.slint";
 import { Theme } from "theme.slint";
 import { MarkdownTable } from "markdown-table.slint";
 import { BoardUi, BoardTile, BoardBox, BoardHit } from "board-model.slint";
+import { Tape } from "flourish.slint";
 
 component Thread inherits Rectangle {
     in property <float> ax; in property <float> ay;
@@ -16,13 +17,23 @@ component Thread inherits Rectangle {
     property <float> ex:bx - left;property <float> ey:by - top;
     property <float> mx:(sx+ex)/2;property <float> my:(sy+ey)/2+sag;
     property <angle> direction:atan2(by - ay,bx - ax);
-    Path {x:0px;y:0px;width:parent.width;height:parent.height;viewbox-width:parent.width/1px/BoardUi.zoom;viewbox-height:parent.height/1px/BoardUi.zoom;
-        stroke:Theme.accent;stroke-width:BoardUi.scaled(Theme.footer-menu-stroke);
+    if !Theme.journal: Path {x:0px;y:0px;width:parent.width;height:parent.height;viewbox-width:parent.width/1px/BoardUi.zoom;viewbox-height:parent.height/1px/BoardUi.zoom;
+        stroke:Theme.board-thread;stroke-width:BoardUi.scaled(Theme.footer-menu-stroke);
         MoveTo{x:root.sx;y:root.sy;}
         QuadraticTo{x:root.ex;y:root.ey;control-x:root.mx;control-y:root.my+root.sag;}
     }
+    // The journal look: dotted ink with round dots (journal-look.css `.board-thread`), along the same curve.
+    property <int> dots:Theme.journal ? max(2, round((sqrt((ex - sx)*(ex - sx)+(ey - sy)*(ey - sy)) + sag) / (Theme.board-thread-gap/1px))) : 0;
+    for i in root.dots: Rectangle {
+        property <float> t:i / (root.dots - 1);
+        property <float> px:(1 - t)*(1 - t)*root.sx + 2*(1 - t)*t*root.mx + t*t*root.ex;
+        property <float> py:(1 - t)*(1 - t)*root.sy + 2*(1 - t)*t*(root.my + root.sag) + t*t*root.ey;
+        width:BoardUi.scaled(Theme.board-thread-dot);height:self.width;border-radius:self.width/2;
+        x:BoardUi.scaled(px*1px) - self.width/2;y:BoardUi.scaled(py*1px) - self.height/2;
+        background:Theme.board-thread;
+    }
     if root.arrow: Path {x:0px;y:0px;width:parent.width;height:parent.height;viewbox-width:parent.width/1px/BoardUi.zoom;viewbox-height:parent.height/1px/BoardUi.zoom;
-        stroke:Theme.accent;stroke-width:BoardUi.scaled(Theme.focus-ring);
+        stroke:Theme.board-thread;stroke-width:BoardUi.scaled(Theme.journal ? Theme.board-thread-dot : Theme.focus-ring);
         MoveTo{x:root.mx - root.pad*cos(root.direction - 30deg);y:root.my - root.pad*sin(root.direction - 30deg);}
         LineTo{x:root.mx;y:root.my;}
         LineTo{x:root.mx - root.pad*cos(root.direction + 30deg);y:root.my - root.pad*sin(root.direction + 30deg);}
@@ -47,15 +58,47 @@ component Paper inherits Rectangle {
     property <bool> link:card.kind=="link";
     property <length> link-picture:link && card.picture.width>0
         ? (self.width - 2*BoardUi.scaled(Theme.board-body-inset)) * min(Theme.board-link-picture-ratio, card.picture.height / card.picture.width) : 0px;
-    background:card.paper;border-radius:BoardUi.scaled(Theme.board-paper-radius);
-    drop-shadow-color:Theme.board-shadow;drop-shadow-blur:BoardUi.scaled(Theme.gap);drop-shadow-offset-y:BoardUi.scaled(Theme.calendar-gap);
-    border-width:card.source || (BoardUi.keyboard-focus && card.selected) ? BoardUi.scaled(Theme.focus-ring) : 0px;
+    property <bool> marked:card.source || (BoardUi.keyboard-focus && card.selected);
+    property <length> radius:BoardUi.scaled(Theme.board-paper-radius);
+    // Raycast: the card itself is the paper. The journal look: a sticker – the die-cut edge with a hard shadow behind, the
+    // paper with an ink line on it (below).
+    background:Theme.journal ? transparent : card.paper;border-radius:self.radius;
+    drop-shadow-color:Theme.journal ? transparent : Theme.board-shadow;drop-shadow-blur:BoardUi.scaled(Theme.gap);drop-shadow-offset-y:BoardUi.scaled(Theme.calendar-gap);
+    border-width:!Theme.journal && root.marked ? BoardUi.scaled(Theme.focus-ring) : 0px;
     border-color:Theme.accent;
-    // The pin projects above the paper. Only the body clips to the card.
-    pin := Rectangle {x:(parent.width - self.width)/2;y:-self.height/2;
-        width:BoardUi.scaled(Theme.board-pin-size);height:self.width;border-radius:self.width/2;background:card.pin;
-        drop-shadow-color:Theme.board-shadow;drop-shadow-blur:BoardUi.scaled(Theme.calendar-gap);drop-shadow-offset-y:BoardUi.scaled(Theme.calendar-gap);
-        Rectangle {x:parent.width*0.2;y:parent.height*0.16;width:parent.width*0.34;height:self.width;border-radius:self.width;background:Theme.board-glint;}
+    if Theme.journal: Rectangle {
+        property <length> edge:BoardUi.scaled(Theme.board-card-edge-width);
+        x:-self.edge;y:-self.edge;width:parent.width + 2*self.edge;height:parent.height + 2*self.edge;
+        border-radius:root.radius + self.edge;background:Theme.board-card-edge;
+        drop-shadow-color:Theme.board-shadow;drop-shadow-blur:BoardUi.scaled(Theme.board-card-shadow-blur);
+        drop-shadow-offset-x:BoardUi.scaled(Theme.board-card-shadow-x);drop-shadow-offset-y:BoardUi.scaled(Theme.board-card-shadow-y);
+    }
+    if Theme.journal: Rectangle {
+        border-radius:root.radius;background:card.paper;
+        border-width:BoardUi.scaled(root.marked ? max(Theme.focus-ring, Theme.board-card-line-width) : Theme.board-card-line-width);
+        border-color:root.marked ? Theme.accent : Theme.board-card-line;
+    }
+    // Washi tape over a top corner (journal look, notes only; not while its tools are there): pink or violet at the
+    // right, mint at the left, as the app takes turns. Nothing to click.
+    if Theme.journal && root.card.kind=="note" && !root.active: Tape {
+        property <int> turn:Math.mod(root.index,3);
+        width:BoardUi.scaled(Theme.tape-width);height:BoardUi.scaled(Theme.tape-height);
+        x:self.turn==1 ? BoardUi.scaled(Theme.tape-inset) : parent.width - self.width - BoardUi.scaled(Theme.tape-inset);
+        y:-BoardUi.scaled(Theme.tape-lift);
+        tint:self.turn==1 ? Theme.mint : self.turn==2 ? Theme.violet : Theme.pink;
+    }
+    // The pin projects above the paper. Only the body clips to the card. In the journal look a sticker dot: ink line,
+    // on light paper a white edge, a hard shadow.
+    pin := Rectangle {
+        property <length> edge:BoardUi.scaled(Theme.board-pin-edge-width);
+        width:BoardUi.scaled(Theme.board-pin-size) + 2*self.edge;height:self.width;x:(parent.width - self.width)/2;y:-self.height/2;
+        border-radius:self.width/2;background:self.edge>0px ? Theme.board-pin-edge : card.pin;
+        drop-shadow-color:Theme.board-shadow;drop-shadow-blur:BoardUi.scaled(Theme.board-pin-shadow-blur);
+        drop-shadow-offset-x:BoardUi.scaled(Theme.board-pin-shadow-x);drop-shadow-offset-y:BoardUi.scaled(Theme.board-pin-shadow-y);
+        Rectangle {x:parent.edge;y:parent.edge;width:parent.width - 2*parent.edge;height:self.width;border-radius:self.width/2;background:card.pin;
+            border-width:BoardUi.scaled(Theme.board-pin-line-width);border-color:Theme.board-pin-line;
+            Rectangle {x:parent.width*0.2;y:parent.height*0.16;width:parent.width*0.34;height:self.width;border-radius:self.width;background:Theme.board-pin-glint;}
+        }
     }
     Text {x:BoardUi.scaled(Theme.board-paper-inset);y:BoardUi.scaled(Theme.board-paper-inset);width:parent.width - 2*self.x - (root.active ? (root.card.kind=="note" ? 6 : 2)*BoardUi.scaled(Theme.board-tool-size) : 0px);
         height:BoardUi.scaled(Theme.board-title-height);text:card.title=="" ? BoardUi.title-label : card.title;
@@ -170,10 +213,22 @@ export component BoardSurface inherits Rectangle {
     world := Rectangle {
         x:-BoardUi.left*BoardUi.zoom*1px;y:-BoardUi.top*BoardUi.zoom*1px;
         width:root.width;height:root.height;
-        for group in BoardUi.groups: Rectangle {
+        for group in BoardUi.groups: frame := Rectangle {
             property <BoardBox> box:BoardUi.project(BoardUi.group-box(group.members));
             x:box.x*1px;y:box.y*1px;width:box.w*1px;height:box.h*1px;
-            border-radius:BoardUi.scaled(Theme.radius);border-width:BoardUi.scaled(Theme.border-width);border-color:Theme.board-group-edge;background:Theme.board-group-fill;
+            border-radius:BoardUi.scaled(Theme.radius);border-width:Theme.journal ? 0px : BoardUi.scaled(Theme.border-width);border-color:Theme.board-group-edge;background:Theme.board-group-fill;
+            // The journal look: a dashed ink line round it.
+            property <length> dash:BoardUi.scaled(Theme.board-dash);
+            property <length> step:self.dash + BoardUi.scaled(Theme.board-dash-gap);
+            property <length> thick:BoardUi.scaled(Theme.board-dash-width);
+            property <int> across:Theme.journal ? floor((self.width - self.dash) / self.step) + 1 : 0;
+            property <int> down:Theme.journal ? floor((self.height - self.dash) / self.step) + 1 : 0;
+            property <length> across-start:(self.width - (self.across - 1)*self.step - self.dash)/2;
+            property <length> down-start:(self.height - (self.down - 1)*self.step - self.dash)/2;
+            for i in frame.across: Rectangle {x:frame.across-start + i*frame.step;y:0px;width:frame.dash;height:frame.thick;background:Theme.board-group-dash;}
+            for i in frame.across: Rectangle {x:frame.across-start + i*frame.step;y:frame.height - self.height;width:frame.dash;height:frame.thick;background:Theme.board-group-dash;}
+            for i in frame.down: Rectangle {x:0px;y:frame.down-start + i*frame.step;width:frame.thick;height:frame.dash;background:Theme.board-group-dash;}
+            for i in frame.down: Rectangle {x:frame.width - self.width;y:frame.down-start + i*frame.step;width:frame.thick;height:frame.dash;background:Theme.board-group-dash;}
         }
         Threads {x:0px;y:0px;width:world.width;height:world.height;}
         for card[i] in BoardUi.tiles: Paper {card:card;index:i;active:root.active==i;}
@@ -243,15 +298,39 @@ export component BoardSurface inherits Rectangle {
     }
     overlays := Rectangle {
         x:world.x;y:world.y;width:world.width;height:world.height;
-        for group in BoardUi.groups: Rectangle {
+        for group[gi] in BoardUi.groups: item := Rectangle {
             property <BoardBox> box:BoardUi.project(BoardUi.group-box(group.members));
+            // Its name is written right here (a click on it; Enter keeps it, Esc leaves it as it was).
+            property <bool> naming:BoardUi.naming-group==gi;
+            // The journal look: a named group (or one being named) wears its name as a violet sticker label.
+            property <bool> sticker:Theme.journal && (group.name!="" || self.naming);
             x:box.x*1px + BoardUi.scaled(Theme.board-paper-inset);y:box.y*1px - BoardUi.scaled(Theme.board-tool-size)/2;
             width:box.w*1px - 2*BoardUi.scaled(Theme.board-paper-inset);height:BoardUi.scaled(Theme.board-tool-size);
-            Rectangle {x:0px;width:min(label.preferred-width+BoardUi.scaled(Theme.gap),parent.width - BoardUi.scaled(Theme.board-tool-size));
-            background:Theme.board-ground;border-radius:BoardUi.scaled(Theme.board-paper-radius);
+            Rectangle {x:0px;width:min(max(label.preferred-width, self.naming-width)+BoardUi.scaled(Theme.gap),parent.width - BoardUi.scaled(Theme.board-tool-size));
+            property <length> naming-width:item.naming ? measure.preferred-width + BoardUi.scaled(Theme.gap) : 0px;
+            background:item.sticker ? Theme.board-group-label : Theme.board-ground;border-radius:BoardUi.scaled(Theme.board-paper-radius);
+            border-width:item.sticker ? BoardUi.scaled(Theme.board-dash-width) : 0px;border-color:Theme.board-card-line;
+            measure := Text {visible:false;text:BoardUi.value=="" ? BoardUi.group-label : BoardUi.value;
+                font-family:Theme.hand-font;font-weight:Theme.journal ? Theme.heading-weight : Theme.weight-normal;font-size:BoardUi.scaled(Theme.small-size);}
             label := Text {x:BoardUi.scaled(Theme.footer-gap);width:parent.width - 2*self.x;text:group.name=="" ? BoardUi.group-label : group.name;
-                font-size:BoardUi.scaled(Theme.small-size);color:Theme.muted;overflow:elide;vertical-alignment:center;}
-            TouchArea {mouse-cursor:MouseCursor.text;clicked=>{BoardUi.tool(group.members[0],"group-name");}}
+                visible:!item.naming;
+                font-family:Theme.hand-font;font-weight:Theme.journal ? Theme.heading-weight : Theme.weight-normal;
+                font-size:BoardUi.scaled(Theme.small-size);color:item.sticker ? Theme.key-text : Theme.muted;overflow:elide;vertical-alignment:center;}
+            if item.naming: Text {x:BoardUi.scaled(Theme.footer-gap);width:parent.width - 2*self.x;height:parent.height;
+                visible:BoardUi.value=="";text:BoardUi.group-label;
+                font-family:Theme.hand-font;font-weight:Theme.journal ? Theme.heading-weight : Theme.weight-normal;
+                font-size:BoardUi.scaled(Theme.small-size);color:Theme.placeholder;vertical-alignment:center;}
+            if item.naming: name-input := TextInput {
+                x:BoardUi.scaled(Theme.footer-gap);width:parent.width - 2*self.x;height:parent.height;
+                text:BoardUi.value;single-line:true;vertical-alignment:center;
+                font-family:Theme.hand-font;font-weight:Theme.journal ? Theme.heading-weight : Theme.weight-normal;font-size:BoardUi.scaled(Theme.small-size);
+                color:Theme.journal ? Theme.key-text : Theme.strong;selection-background-color:Theme.selection;
+                edited=>{BoardUi.value=self.text;}
+                init=>{self.focus();self.select-all();}
+                property <int> asked:BoardUi.focus-request;
+                changed asked=>{self.focus();}
+            }
+            if !item.naming: TouchArea {mouse-cursor:MouseCursor.text;clicked=>{BoardUi.tool(group.members[0],"group-name");}}
             }
             Rectangle {x:parent.width - self.width;width:BoardUi.scaled(Theme.board-tool-size);height:self.width;
                 background:Theme.board-ground;border-radius:BoardUi.scaled(Theme.board-paper-radius);

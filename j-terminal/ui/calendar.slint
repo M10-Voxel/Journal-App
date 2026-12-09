@@ -4,11 +4,11 @@ import { Theme } from "theme.slint";
 // kind: 0 day, 1 month heading.
 export struct CalBand { y: length, h: length, kind: int, label: string, week: string, week-start: bool, tint: bool, weekend: bool, sunday: bool, today: bool, selected: bool, cursor: bool, open: bool }
 // A piece of time in a day. text: 0 none, 1 title, 2 title and time; cut: it goes on left of what is shown.
-export struct CalBlock { x: length, y: length, w: length, h: length, title: string, time: string, color: color, fresh: bool, done: bool, priority: bool, cut: bool, point: bool, caption-at-top: bool, marker: length, text: int, has-icon: bool, icon: image }
+export struct CalBlock { x: length, y: length, w: length, h: length, title: string, time: string, color: color, fresh: bool, done: bool, priority: bool, cut: bool, point: bool, caption-at-top: bool, marker: length, text: int, has-icon: bool, icon: image, picked: bool }
 // An entry without a time beside the date: a line with its title, or a dot while the day is closed.
-export struct CalChip { x: length, y: length, w: length, h: length, title: string, color: color, fresh: bool, done: bool, priority: bool, dot: bool, has-icon: bool, icon: image }
+export struct CalChip { x: length, y: length, w: length, h: length, title: string, color: color, fresh: bool, done: bool, priority: bool, dot: bool, has-icon: bool, icon: image, picked: bool }
 // An entry over several days in its lane at the side; its title is an image, turned to read downwards.
-export struct CalLane { x: length, y: length, w: length, h: length, color: color, fresh: bool, done: bool, priority: bool, title: image, title-w: length, title-h: length, has-icon: bool, icon: image }
+export struct CalLane { x: length, y: length, w: length, h: length, color: color, fresh: bool, done: bool, priority: bool, title: image, title-w: length, title-h: length, has-icon: bool, icon: image, picked: bool }
 // A mark of the hours.
 export struct CalTick { x: length, label: string, strong: bool }
 
@@ -152,6 +152,22 @@ export component Calendar inherits Rectangle {
             source: lane.title; colorize: Theme.text; image-fit: fill;
         }
     }
+    // The entry chosen while going through the calendar: a ring in the accent around it.
+    for block in root.blocks: Rectangle {
+        visible: block.picked;
+        x: block.x - Theme.cal-pick-gap; y: block.y - Theme.cal-pick-gap; width: block.w + Theme.cal-pick-gap * 2; height: block.h + Theme.cal-pick-gap * 2;
+        border-width: Theme.focus-ring; border-color: Theme.accent; border-radius: Theme.block-radius;
+    }
+    for chip in root.chips: Rectangle {
+        visible: chip.picked;
+        x: chip.x - Theme.cal-pick-gap; y: chip.y - Theme.cal-pick-gap; width: chip.w + Theme.cal-pick-gap * 2; height: chip.h + Theme.cal-pick-gap * 2;
+        border-width: Theme.focus-ring; border-color: Theme.accent; border-radius: chip.dot ? self.width / 2 : Theme.block-radius;
+    }
+    for lane in root.lanes: Rectangle {
+        visible: lane.picked;
+        x: lane.x - Theme.cal-pick-gap; y: lane.y - Theme.cal-pick-gap; width: lane.w + Theme.cal-pick-gap * 2; height: lane.h + Theme.cal-pick-gap * 2;
+        border-width: Theme.focus-ring; border-color: Theme.accent; border-radius: Theme.block-radius;
+    }
     if root.has-caret: Rectangle {
         x: root.caret-x; y: root.caret-y; width: root.caret-w; height: root.caret-h;
         background: Theme.cal-caret;
@@ -179,7 +195,7 @@ export component Calendar inherits Rectangle {
         Rectangle { x: 0px; y: 0px; width: parent.width; height: Theme.cal-month-line-width; background: Theme.cal-month-line; }
         Text {
             x: Theme.cal-month-label-inset; width: parent.width - self.x * 2; height: parent.height;
-            text: band.label; color: Theme.strong; font-size: Theme.cal-month-size; font-weight: Theme.weight-semibold; vertical-alignment: center;
+            text: band.label; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.cal-month-size; font-weight: Theme.title-weight; vertical-alignment: center;
         }
     }
     }
@@ -189,7 +205,7 @@ export component Calendar inherits Rectangle {
         y: 0px; height: Theme.cal-head-height; width: root.width;
         Text {
             x: Theme.padding; width: max(0px, root.time-x - self.x - Theme.gap); height: parent.height - Theme.cal-head-ticks-height / 2;
-            text: root.title; color: Theme.strong; font-size: Theme.cal-head-title-size; font-weight: Theme.weight-semibold; vertical-alignment: center; overflow: elide;
+            text: root.title; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.cal-head-title-size; font-weight: Theme.title-weight; vertical-alignment: center; overflow: elide;
         }
         for tick in root.ticks: Text {
             x: tick.x + Theme.cal-tick-inset; y: parent.height - Theme.cal-head-ticks-height; height: Theme.cal-head-ticks-height;
