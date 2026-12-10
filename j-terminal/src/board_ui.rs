@@ -393,7 +393,7 @@ impl App {
                 .unwrap_or("");
             groups.push(BoardGroup {
                 members: model(visible),
-                name: title.into(),
+                name: if t.get_nebula() { title.to_uppercase().into() } else { title.into() },
             });
         }
         let mut threads = vec![];
@@ -448,13 +448,15 @@ impl App {
                 ink,
                 is_ink,
                 id: p.id.clone().into(),
-                title: title.into(),
+                title: if t.get_nebula() && !title.is_empty() { title.to_uppercase().into() } else { title.into() },
                 rows: model(markdown_rows(body, true)),
                 kind: text(c, "kind").into(),
                 auto_height: (is_link || (c["kind"] == "note" && c["mode"] != "ink"))
                     && c["boards"][b.key()]["h"].as_f64().or(c["h"].as_f64()).unwrap_or(0.) <= 0.,
                 group: *membership.get(&p.id).unwrap_or(&-1),
-                pin: if t.get_journal() {
+                pin: if t.get_nebula() {
+                    if c["kind"] != "image" && c["paper"] == "blue" { t.get_board_band() } else { t.get_board_nebula_pin() }
+                } else if t.get_journal() {
                     // The journal look: the pin in a sticker colour that stands apart from its paper (journal-look.css).
                     match (text(c, "kind"), text(c, "paper")) {
                         ("image", _) | (_, "pink") => t.get_mint(),
@@ -486,6 +488,7 @@ impl App {
                 has_picture: c["kind"] == "image" || c["mode"] == "ink",
                 picture,
                 paper: match text(c, "paper") {
+                    _ if t.get_nebula() && c["kind"] == "image" => t.get_board_photo(),
                     "blue" => t.get_board_blue(),
                     "green" => t.get_board_green(),
                     "pink" => t.get_board_pink(),

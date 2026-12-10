@@ -30,11 +30,14 @@ pub enum TerminalStyle { #[default] Window, Docked }
 /// paper, light or at night. Docked it always looks as Raycast (`Theme.look`, theme.slint).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum Look { #[default] Raycast, Journal, JournalNight }
+pub enum Look { #[default] Raycast, Journal, JournalNight, Nebula }
 
 impl Look {
-    pub const ALL: [Look; 3] = [Look::Raycast, Look::Journal, Look::JournalNight];
+    pub const ALL: [Look; 4] = [Look::Raycast, Look::Journal, Look::JournalNight, Look::Nebula];
 }
+
+pub const NEBULA_DEFAULT_COLOR: [u8; 3] = [0xa6, 0x6c, 0xf0];
+pub const NEBULA_COLOR_ROW: &str = "appearance:nebula-color";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
@@ -76,6 +79,7 @@ pub struct Preferences {
     pub dock_slot: crate::infobar::Slot,
     /// F1 → Allgemein → Aussehen: the window's design.
     pub look: Look,
+    pub nebula_color: Option<[u8; 3]>,
 }
 
 impl Default for Preferences {
@@ -87,7 +91,7 @@ impl Default for Preferences {
             features: crate::features::Features::default(), features_set: false,
             sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
             info_bar: crate::infobar::Prefs::default(), style: TerminalStyle::Window, dock_slot: crate::infobar::Slot::Center,
-            look: Look::Raycast }
+            look: Look::Raycast, nebula_color: None }
     }
 }
 
@@ -113,6 +117,19 @@ impl Preferences {
     }
 
     /// The design the terminal is drawn in now (`Theme.look`): its own as a window, Raycast's docked.
+    pub fn set_nebula_color(&mut self, input: &str) -> Option<()> {
+        let input = input.trim();
+        self.nebula_color = if input.is_empty() {
+            None
+        } else {
+            let input = input.strip_prefix('#').unwrap_or(input);
+            if input.len() != 6 || !input.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+            let rgb = u32::from_str_radix(input, 16).ok()?;
+            Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
+        };
+        Some(())
+    }
+
     pub fn effective_look(&self) -> Look {
         if self.style == TerminalStyle::Docked { Look::Raycast } else { self.look }
     }
@@ -275,6 +292,22 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
                 value: if option.key == PreferenceKey::ReopenAfter { index.to_string().into() } else { choices.get(index as usize).copied().unwrap_or_default().into() },
                 choices: crate::strings(choices.into_iter().map(str::to_owned)), index, ..Default::default() });
             first = false;
+        }
+    }
+    if prefs.effective_look() == Look::Nebula && (location.page == Page::General || searching) {
+        let title = tr(copy::NEBULA_COLOR, language);
+        let detail = tr(copy::NEBULA_COLOR_DETAIL, language);
+        let page = tr(Page::General.copy().0, language);
+        let haystack = fold(&format!("{page} {title} {detail}"));
+        if query.split_whitespace().all(|term| haystack.contains(term)) {
+            let [r, g, b] = prefs.nebula_color.unwrap_or(NEBULA_DEFAULT_COLOR);
+            let row = SettingsRow {
+                id: NEBULA_COLOR_ROW.into(), control: RowControl::Text, action: title.into(), detail: detail.into(),
+                value: format!("#{r:02X}{g:02X}{b:02X}").into(), starts_group: searching,
+                heading: if searching { page.into() } else { Default::default() }, ..Default::default()
+            };
+            let index = rows.iter().position(|row| row.preference == PreferenceKey::Look).map_or(rows.len(), |i| i + 1);
+            rows.insert(index, row);
         }
     }
     if location.page == Page::Features || searching { rows.extend(feature_rows(&prefs.features, language, &query)); }

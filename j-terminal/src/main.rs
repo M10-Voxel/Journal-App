@@ -9,6 +9,7 @@ mod period_settings;
 mod features;
 mod autostart;
 mod calendar;
+mod nebula;
 mod day;
 mod day_ops;
 mod day_view;
@@ -630,10 +631,34 @@ impl App {
         let docked = prefs.style == settings::TerminalStyle::Docked;
         DOCKED.with(|cell| cell.set(docked));
         self.bar.set_docked(docked);
-        self.bar.global::<Theme>().set_look(prefs.effective_look() as i32);
+        let theme = self.bar.global::<Theme>();
+        let [r, g, b] = prefs.nebula_color.unwrap_or(settings::NEBULA_DEFAULT_COLOR);
+        theme.set_nebula_primary(slint::Color::from_rgb_u8(r, g, b));
+        theme.set_nebula_custom_color([r, g, b] != settings::NEBULA_DEFAULT_COLOR);
+        theme.set_look(prefs.effective_look() as i32);
         if docked || prefs.info_bar.enabled { infobar::measure(prefs.info_bar, self.state.language); }
         infobar::edge::set_panel(infobar::Panel::Terminal, prefs.dock_slot, if docked { self.bar.get_content_width() } else { 0.0 });
         infobar::edge::watch(prefs.info_bar.mouse_edge && (docked || prefs.info_bar.enabled));
+    }
+
+    fn submit_settings_text(&mut self, id: &str, text: &str) -> String {
+        if id != settings::NEBULA_COLOR_ROW { return self.drive_submit(id, text); }
+        let mut next = self.state.preferences;
+        let language = self.state.language;
+        if next.set_nebula_color(text).is_none() {
+            return texts::settings::tr(texts::settings::NEBULA_COLOR_ERROR, language).into();
+        }
+        if let Some(path) = &self.preferences_path {
+            if let Err(error) = settings::write_json(path, &next) {
+                return format!("{} {error}", texts::settings::tr(texts::settings::WRITE_ERROR, language));
+            }
+        }
+        self.state.preferences = next;
+        self.apply_dock();
+        if self.board.is_some() { self.draw_board(); }
+        self.draw();
+        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+        String::new()
     }
 
     fn change_preference(&mut self, key: PreferenceKey, index: i32) -> String {
@@ -774,6 +799,7 @@ impl App {
         window.set_labels(SettingsLabels {
             settings: labels.settings.into(), search: labels.search.into(), empty: labels.empty.into(),
             record: labels.record.into(), reset: labels.reset.into(), change: labels.change.into(),
+            apply: copy::tr(copy::APPLY_COLOR, lang).into(),
             back: copy::tr(copy::BACK, lang).into(), forward: copy::tr(copy::FORWARD, lang).into(),
             minimize: copy::tr(copy::MINIMIZE, lang).into(), close: copy::tr(copy::CLOSE, lang).into(),
         });
@@ -1010,6 +1036,9 @@ impl App {
             MenuRow {
                 top, section: section.into(), has_icon: !item.icon.is_empty(), icon, label: item.label.clone().into(), value: item.value.clone().into(),
                 caps: strings(shortcuts::caps(&keys)), on: item.on, danger: item.danger,
+                positive: matches!(item.id, actions::Id::Save | actions::Id::SaveStay | actions::Id::NewTask | actions::Id::NewEvent
+                    | actions::Id::NewNote | actions::Id::NotesNew | actions::Id::FolderNew | actions::Id::FolderSub
+                    | actions::Id::Activity(day::ActivityAction::Done)),
                 has_color: item.color.is_some(), color: item.color.map_or_else(slint::Color::default, |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)),
             }
         }).collect();
@@ -1342,6 +1371,8 @@ impl App {
         if let Some((x, y, h)) = drawn.now { self.bar.set_cal_now_x(x); self.bar.set_cal_now_y(y); self.bar.set_cal_now_h(h); }
         self.bar.set_cal_has_caret(drawn.caret.is_some());
         if let Some((x, y, w, h)) = drawn.caret { self.bar.set_cal_caret_x(x); self.bar.set_cal_caret_y(y); self.bar.set_cal_caret_w(w); self.bar.set_cal_caret_h(h); }
+        let tickets = if theme.get_nebula() { self.state.nebula_tickets() } else { Vec::new() };
+        self.bar.set_cal_tickets(slint::ModelRc::from(tickets.as_slice()));
         self.bar.set_cal_ticks(drawn.ticks);
         self.bar.set_cal_bands(drawn.bands);
         self.bar.set_cal_blocks(drawn.blocks);
@@ -1451,7 +1482,7 @@ impl App {
                 fill: false,
                 dials: std::rc::Rc::new(slint::VecModel::from(row.dials.iter().map(|d| DialCell {
                     raw: d.raw.unwrap_or(d.min) as i32, low: d.min as i32, high: d.max as i32, item: index_of(&Some(d.item.clone())), label: d.label.clone().into(), value: d.value.clone().into(), selected: d.selected,
-                    color: color(Some(d.color)), image: dial_image(dial_size, thickness * dial_size / dial_px, d.fill, track, rgba(color(Some(d.color))), scale),
+                    color: color(Some(d.color)), image: if theme.get_linear_meter() { Default::default() } else { dial_image(dial_size, thickness * dial_size / dial_px, d.fill, track, rgba(color(Some(d.color))), scale) },
                 }).collect::<Vec<_>>())).into(),
             };
             if footer { footer_rows.push(model); } else { entries.push(model); }
@@ -1948,11 +1979,13 @@ fn configure_launcher_frame(bar: &Bar) {
         };
         let border = bar.global::<Theme>().get_border();
         let color_ref = i32::from(border.red()) | (i32::from(border.green()) << 8) | (i32::from(border.blue()) << 16);
-        let journal = bar.global::<Theme>().get_look() != settings::Look::Raycast as i32;
+        let theme = bar.global::<Theme>();
+        let opaque = theme.get_look() != settings::Look::Raycast as i32;
+        let corners = if theme.get_nebula() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         // Docked, it has no glass: Windows draws the glass over the whole window, also where the coming has not shown it
         // yet (an empty grey block); the theme's colour is shown only where it is drawn. The journal look is paper,
         // opaque: glass only for Raycast's look.
-        if transparency_enabled() && !docked() && !journal {
+        if transparency_enabled() && !docked() && !opaque {
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
             // DWM can keep a solid acrylic fallback across hide/show. Commit
             // the removal before requesting the material again on this HWND.
@@ -1974,8 +2007,8 @@ fn configure_launcher_frame(bar: &Bar) {
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
         // The journal look as a window: Windows rounds it smoothly and draws the outline in the theme's colour (a region
         // of our own leaves square, unsmoothed corners). Without that (Windows 10) the region below does it.
-        if journal && !docked() && unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0 && attribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND) {
-            attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(bar.global::<Theme>().get_look() == settings::Look::JournalNight as i32));
+        if opaque && !docked() && unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0 && attribute(DWMWA_WINDOW_CORNER_PREFERENCE, corners) {
+            attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(theme.get_look() != settings::Look::Journal as i32));
             attribute(DWMWA_BORDER_COLOR, color_ref);
             return (false, true);
         }
@@ -2131,6 +2164,12 @@ fn route_key(context: ShortcutContext, text: slint::SharedString, mask: i32) -> 
 }
 
 fn connect_settings(settings: &SettingsWindow) {
+    settings.on_parse_picker_color(|text| {
+        let Some(hex) = tag_edit::parse_hex(&text) else { return PickerColor::default(); };
+        let (hue, saturation, value) = tag_edit::hsv_of(&hex);
+        PickerColor { hue, saturation, value, valid: true }
+    });
+    settings.on_picker_hex(|h, s, v| tag_edit::hex_of(h, s, v).to_uppercase().into());
     settings.global::<KeyBindings>().on_resolve(route_key);
     settings.on_dismiss(|| with_app(App::close_settings));
     settings.window().on_close_requested(|| {
@@ -2206,7 +2245,7 @@ fn connect_settings(settings: &SettingsWindow) {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.drive_action(&id).into())
     }));
     settings.on_submit_text(|id, text| APP.with(|app| {
-        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.drive_submit(&id, &text).into())
+        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.submit_settings_text(&id, &text).into())
     }));
 }
 
@@ -2240,6 +2279,10 @@ fn connect(bar: &Bar) {
             slint::Timer::single_shot(Duration::ZERO, move || with_app(resize));
         } else { with_app(resize); }
     });
+    bar.on_open_ticket(|index| with_app(|app| {
+        let effect = app.state.open_calendar_entry(index as usize);
+        app.effect(effect);
+    }));
     bar.on_cal_mouse(|button, kind, x, y, shift| with_app(|app| {
         // Moving without a button only matters while marking.
         if kind == 1 && !app.state.marking() { return; }
@@ -2255,6 +2298,12 @@ fn connect(bar: &Bar) {
             when: item.map(|item| day_view::preview_when(item, language)).unwrap_or_default().into(),
             distance: item.map(|item| day_view::preview_distance(item, app.state.today(), language)).unwrap_or_default().into() }
     }
+    bar.on_ticket_preview_entry(|index| APP.with_borrow(|slot| {
+        let Some(app) = slot.as_ref() else { return EntryPreview::default() };
+        let Ok(index) = usize::try_from(index) else { return EntryPreview::default() };
+        let Some(entry) = app.state.calendar_preview_entry(index) else { return EntryPreview::default() };
+        calendar_preview(app, index, 0.0, 0.0, entry)
+    }));
     bar.on_calendar_hover_preview(|x, y| APP.with(|slot| {
         let slot = slot.borrow();
         let Some(app) = slot.as_ref() else { return EntryPreview::default() };
@@ -4224,17 +4273,43 @@ mod tests {
         assert_eq!(ids(&period_window), ["infobar:mouse", "infobar:enabled"], "The mouse also opens the docked terminal: its switch is there with the bar off.");
         // F1 → Allgemein → Aussehen: the journal look on lavender paper, light and at night, in the window's own theme only.
         let raycast_background = theme.get_background();
+        let standard_footer_height = theme.get_footer_height();
+        let standard_dial_height = theme.get_dial_row_height();
         with_app(|app| { app.change_preference(PreferenceKey::Look, 1); app.draw(); });
         assert!(theme.get_journal() && theme.get_look() == 1 && theme.get_background() != raycast_background);
         assert_eq!((theme.get_ui_font().as_str(), theme.get_hand_font().as_str()), ("Nunito", "Mali"));
         assert_eq!(period_window.global::<Theme>().get_look(), 0, "The settings window keeps its own design.");
+        assert!(theme.get_linear_meter() && theme.get_meter_radius() > 0.0);
         capture(&bar, "journal");
         with_app(|app| { let effect = app.state.toggle_menu(); app.effect(effect); });
         capture(&bar, "journal-menu");
         with_app(|app| { let effect = app.state.close_menu(); app.effect(effect); });
         with_app(|app| { app.change_preference(PreferenceKey::Look, 2); app.draw(); });
         assert!(theme.get_journal() && theme.get_look() == 2);
+        assert!(theme.get_linear_meter());
         capture(&bar, "journal-night");
+        with_app(|app| { app.change_preference(PreferenceKey::Look, 3); app.draw(); });
+        assert!(theme.get_nebula() && !theme.get_journal());
+        assert_eq!(theme.get_footer_height(), standard_footer_height);
+        assert!(theme.get_dial_row_height() <= standard_dial_height);
+        assert_eq!(theme.get_radius(), 0.0);
+        assert_eq!(theme.get_write_font().as_str(), "Space Mono");
+        period_window.invoke_navigate(settings::Page::General as i32);
+        assert!(period_window.get_rows().iter().any(|row| row.id == settings::NEBULA_COLOR_ROW));
+        assert_eq!(period_window.invoke_submit_text(settings::NEBULA_COLOR_ROW.into(), "#49B9A5".into()), "");
+        assert_eq!(theme.get_accent(), slint::Color::from_rgb_u8(0x49, 0xb9, 0xa5));
+        assert!(theme.get_selected().green() < 80, "The selected surface stays dark with a bright accent.");
+        assert_ne!(period_window.invoke_submit_text(settings::NEBULA_COLOR_ROW.into(), "#abc".into()), "");
+        assert_eq!(theme.get_accent(), slint::Color::from_rgb_u8(0x49, 0xb9, 0xa5));
+        assert_eq!(period_window.invoke_submit_text(settings::NEBULA_COLOR_ROW.into(), "".into()), "");
+        assert_eq!(theme.get_accent(), slint::Color::from_rgb_u8(0xa6, 0x6c, 0xf0));
+        period_window.invoke_navigate(settings::Page::InfoBar as i32);
+        let ticket = bar.get_cal_tickets().iter().find(|ticket| ticket.title == "ZAHNARZT").unwrap();
+        assert!(ticket.has_tint && ticket.distance == "morgen");
+        let preview = bar.invoke_ticket_preview_entry(ticket.index);
+        assert_eq!(preview.title.as_str(), "Zahnarzt");
+        assert!(preview.description.starts_with("Versichertenkarte"));
+        capture(&bar, "nebula");
         // F1 → Allgemein → Terminal-Stil: docked at the top edge, the day view shows its entries only; its place is offered.
         with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 1); });
         assert!(bar.get_docked() && docked());
@@ -4250,7 +4325,7 @@ mod tests {
         assert!(general.iter().any(|row| row.preference == PreferenceKey::DockSlot) && !general.iter().any(|row| matches!(row.preference, PreferenceKey::WindowPosition | PreferenceKey::Look)));
         with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 0); });
         assert!(!bar.get_docked() && !docked());
-        assert_eq!(theme.get_look(), 2, "As a window again: its own look.");
+        assert_eq!(theme.get_look(), 3, "As a window again: its own look.");
         with_app(|app| { app.change_preference(PreferenceKey::Look, 0); });
         assert!(!theme.get_journal() && theme.get_background() == raycast_background);
         with_app(|app| { app.change_info_bar("infobar:enabled", true); });

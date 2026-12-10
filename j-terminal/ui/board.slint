@@ -1,3 +1,4 @@
+import { HoloScroll } from "holo.slint";
 import { InkTools, InkPicker } from "ink-tools.slint";
 import { InkSheet, BoardGlyph } from "board-ink.slint";
 import { Theme } from "theme.slint";
@@ -26,7 +27,7 @@ component HeadIcon inherits Rectangle {
         hovered: area.has-hover; round: true;
     }
     Image { width: Theme.day-tag-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        source: root.icon; colorize: root.key && Theme.journal ? Theme.key-text : area.has-hover ? Theme.strong : Theme.muted; }
+        source: root.icon; colorize: root.key && Theme.journal ? Theme.key-text : area.has-hover ? Theme.strong : Theme.nebula ? Theme.nebula-ink : Theme.muted; }
     area := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.invoke(); } }
 }
 
@@ -37,7 +38,7 @@ component Control inherits Rectangle {
     height: Theme.row-height;
     border-radius: Theme.block-radius;
     background: area.has-hover ? Theme.hover : transparent;
-    text := Text { text:root.label; color:Theme.text; font-size:Theme.row-size; horizontal-alignment:center; vertical-alignment:center; }
+    text := Text { text:root.label; color:Theme.nebula && !area.has-hover ? Theme.nebula-ink : Theme.text; font-size:Theme.row-size; horizontal-alignment:center; vertical-alignment:center; }
     area := TouchArea { mouse-cursor: MouseCursor.default; clicked => {root.invoke();} }
 }
 
@@ -50,7 +51,8 @@ export component BoardView inherits Rectangle {
     // Room kept free at the right of the top line (× of a window apart).
     in property <length> end-space;
     property <bool> stacked: root.vertical || root.width < Theme.calendar-width;
-    property <length> header:Theme.line-height + (root.stacked && BoardUi.editor==2 ? Theme.row-height : 0px);
+    property <length> toolbar-height: Theme.nebula && BoardUi.editor == 0 ? Theme.row-height : Theme.line-height;
+    property <length> header:root.toolbar-height + (root.stacked && BoardUi.editor==2 ? Theme.row-height : 0px);
     property <length> footer:Theme.footer-height;
     property <bool> split:BoardUi.editor > 0;
     property <length> edit-width: BoardUi.maximized || root.stacked ? root.width : root.width * (BoardUi.editor==2 ? 0.6 : 0.4);
@@ -67,17 +69,22 @@ export component BoardView inherits Rectangle {
     property <int> copy-request: BoardUi.copy-request;
     changed copy-request => {clipboard.text=BoardUi.copy-value;clipboard.select-all();clipboard.copy();clipboard.text="";}
     // In a window apart its top line moves the window where nothing else takes the mouse.
-    if root.end-space > 0px: WindowMoveArea { x:0px; y:0px; width:root.width; height:Theme.line-height; }
+    if root.end-space > 0px: WindowMoveArea { x:0px; y:0px; width:root.width; height:root.toolbar-height; }
+    if Theme.nebula: Rectangle {
+        y: 0px; height: root.toolbar-height; background: Theme.nebula-paper;
+        Rectangle { y: parent.height - self.height; height: Theme.focus-ring; background: Theme.nebula-prompt; }
+    }
     HorizontalLayout {
-        x:Theme.gap; y:0px; height:Theme.line-height;width:parent.width - 2*Theme.gap - root.end-space;alignment:start;spacing:Theme.gap;
-        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.head-back-icon;invoke=>{BoardUi.command("back");}}
-        Text {text:BoardUi.heading;font-family:Theme.hand-font;font-size:Theme.form-size;font-weight:Theme.title-weight;color:Theme.strong;vertical-alignment:center;}
-        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.prev-icon;key:true;invoke=>{BoardUi.command("prev");}}
-        HeadIcon {y:(Theme.line-height - self.height)/2;icon:BoardUi.next-icon;key:true;invoke=>{BoardUi.command("next");}}
+        x:Theme.gap; y:0px; height:root.toolbar-height;width:parent.width - 2*Theme.gap - root.end-space;alignment:start;spacing:Theme.gap;
+        HeadIcon {y:(root.toolbar-height - self.height)/2;icon:BoardUi.head-back-icon;invoke=>{BoardUi.command("back");}}
+        if Theme.nebula: Text { text:"[journal@~]$ ./board.sh";font-family:Theme.write-font;font-size:Theme.small-size;font-weight:Theme.heading-weight;color:Theme.nebula-prompt;vertical-alignment:center; }
+        Text {text:BoardUi.heading;font-family:Theme.hand-font;font-size:Theme.form-size;font-weight:Theme.title-weight;color:Theme.nebula ? Theme.nebula-ink : Theme.strong;vertical-alignment:center;}
+        HeadIcon {y:(root.toolbar-height - self.height)/2;icon:BoardUi.prev-icon;key:true;invoke=>{BoardUi.command("prev");}}
+        HeadIcon {y:(root.toolbar-height - self.height)/2;icon:BoardUi.next-icon;key:true;invoke=>{BoardUi.command("next");}}
 
-        if BoardUi.editor==1 || BoardUi.editor==2: Control {y:(Theme.line-height - self.height)/2;label:BoardUi.draw-label;invoke=>{BoardUi.command("mode");}}
+        if BoardUi.editor==1 || BoardUi.editor==2: Control {y:(root.toolbar-height - self.height)/2;label:BoardUi.draw-label;invoke=>{BoardUi.command("mode");}}
         if BoardUi.editor==2: Rectangle {
-            width:Theme.row-height;height:self.width;y:(Theme.line-height - self.height)/2;
+            width:Theme.row-height;height:self.width;y:(root.toolbar-height - self.height)/2;
             background:max-touch.has-hover ? Theme.hover : transparent;border-radius:Theme.block-radius;
             accessible-role:button;accessible-label:BoardUi.maximize-label;
             BoardGlyph {name:BoardUi.maximized ? "minimize" : "maximize";width:Theme.label-icon-size;height:self.width;tint:Theme.text;}
@@ -97,7 +104,7 @@ export component BoardView inherits Rectangle {
             edited=>{BoardUi.edited(false,self.text);}
         }
         if BoardUi.editor==1 && BoardUi.title=="": Text { x:title-input.x;y:title-input.y;height:title-input.height;text:BoardUi.title-label;color:Theme.muted;vertical-alignment:center; }
-        edit-scroll := Flickable {
+        edit-scroll := HoloScroll {
             visible:BoardUi.editor==1;x:Theme.padding;y:title-input.y+title-input.height+Theme.gap;width:parent.width - 2*self.x;height:parent.height - self.y - Theme.padding;
             content-width:self.width;content-height:max(self.height,body-input.preferred-height);
             body-input := TextInput {changed has-focus=>{if self.has-focus {BoardUi.title-focus=false;}}

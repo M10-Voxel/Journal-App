@@ -1,0 +1,27 @@
+import { Theme } from "theme.slint";
+
+export component HoloFill inherits Rectangle {
+    in property <bool> danger;
+    in property <bool> positive;
+    y: 0px;
+    Image {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        image-fit: cover;
+        source: root.danger ? @image-url("../assets/nebula/danger.png")
+            : root.positive ? @image-url("../assets/nebula/positive.png") : @image-url("../assets/nebula/neutral.png");
+    }
+    if Theme.nebula-custom-color && !root.positive && !root.danger: Rectangle {
+        background: Theme.nebula-primary.with-alpha(0.25);
+    }
+}
+
+export component HoloScroll inherits Flickable {
+    @children
+    if Theme.nebula && root.content-height > root.height && root.height > 0px: Image {
+        x: root.width - Theme.holo-scroll-width - root.content-x;
+        height: max(Theme.gap, root.height * root.height / root.content-height);
+        y: -root.content-y * (1 + (root.height - self.height) / (root.content-height - root.height));
+        width: Theme.holo-scroll-width;
+        source: @image-url("../assets/nebula/scroll.png"); image-fit: cover;
+    }
+}

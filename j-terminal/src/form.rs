@@ -2347,7 +2347,7 @@ impl Form {
         }
     }
 
-    fn open_calendar_entry(&mut self, index: usize) -> Effect {
+    pub fn open_calendar_entry(&mut self, index: usize) -> Effect {
         let Some((date, id)) = self.shown_entries.get(index).and_then(Clone::clone) else { return Effect::default(); };
         if self.notepad_modal() || self.pane.edit.is_some() || self.pane.side.is_some() { return Effect::default(); }
         let original = self.editing.as_ref().map(|(date, entry)| Self::entry_values(*date, entry)).unwrap_or_default();
@@ -2367,9 +2367,40 @@ impl Form {
     /// When the calendar's item `index` is (its first and last day, its times).
     pub fn calendar_item(&self, index: usize) -> Option<&calendar::Item> { self.shown_items.get(index) }
 
-    fn calendar_preview_entry(&self, index: usize) -> Option<&journal_core::storage::Entry> {
+    pub fn calendar_preview_entry(&self, index: usize) -> Option<&journal_core::storage::Entry> {
         let (date, id) = self.shown_entries.get(index)?.as_ref()?;
         self.snapshot.as_ref()?.days.get(date)?.iter().find(|entry| entry.id == *id)
+    }
+
+    /// Open occurrences on the Nebula desk, in date/time order, using the calendar's entry indices.
+    pub fn nebula_tickets(&self) -> Vec<crate::CalTicket> {
+        let Some(snapshot) = &self.snapshot else { return Vec::new() };
+        let limit = repeat::shift(self.today, 60);
+        let activity_tags = crate::analysis::activity_tags(&snapshot.period);
+        let mut candidates = Vec::new();
+        for (index, item) in self.shown_items.iter().enumerate() {
+            if item.done || item.fresh || item.first < self.today || item.first > limit
+                || (item.first == self.today && item.end.or(item.start).is_some_and(|end| !item.multiday() && end < self.now)) { continue; }
+            let Some(entry) = self.calendar_preview_entry(index) else { continue };
+            if entry.tag.as_ref().is_some_and(|id| activity_tags.contains(id)) { continue; }
+            let tag = snapshot.tags.iter().find(|tag| Some(&tag.id) == entry.tag.as_ref());
+            let names = crate::texts::search::MAIL_NAMES;
+            let mail = (0..names.len()).find(|&i| entry.tag.as_deref() == Some(crate::texts::search::MAIL_IDS[i])
+                || tag.is_some_and(|tag| names[i].iter().any(|name| tag.name.trim().eq_ignore_ascii_case(name))));
+            if mail.is_none() && !(entry.kind == "event" && entry.show_in_journal) { continue; }
+            candidates.push((item.first, item.start, index, mail, tag));
+        }
+        candidates.sort_by_key(|&(date, start, ..)| (date, start));
+        candidates.into_iter().take(6).map(|(_, _, index, mail, tag)| {
+            let item = &self.shown_items[index];
+            let foil = tag.and_then(|tag| crate::nebula::foil(&tag.color));
+            crate::CalTicket {
+                has_tint: foil.is_some(), tint: foil.unwrap_or_default(),
+                index: index as i32, foil: mail.map_or(0, |i| i as i32 + 1),
+                title: item.title.to_uppercase().into(),
+                distance: crate::day_view::preview_distance(item, self.today, self.language).into(),
+            }
+        }).collect()
     }
 
     /// Visible parts of the entries on one day, including continuations and collapsed chips.

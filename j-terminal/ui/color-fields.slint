@@ -1,0 +1,45 @@
+import { Theme } from "theme.slint";
+
+export struct PickerColor { hue: float, saturation: float, value: float, valid: bool }
+
+component Knob inherits Rectangle {
+    width: Theme.tag-knob; height: self.width; border-radius: self.width / 2;
+    border-width: Theme.tag-knob-ring; border-color: Theme.tag-knob-light;
+    drop-shadow-blur: Theme.tag-knob-ring; drop-shadow-color: Theme.tag-knob-shadow;
+}
+
+export component SaturationField inherits Rectangle {
+    in property <float> hue;
+    in property <float> saturation;
+    in property <float> value;
+    in property <bool> active;
+    callback picked(float, float);
+    height: Theme.tag-field-height; border-radius: Theme.block-radius; clip: true;
+    background: hsv(root.hue, 1, 1);
+    Rectangle { background: @linear-gradient(90deg, Theme.tag-knob-light 0%, Theme.tag-knob-light.with-alpha(0) 100%); }
+    Rectangle { background: @linear-gradient(180deg, Theme.tag-field-dark.with-alpha(0) 0%, Theme.tag-field-dark 100%); }
+    Knob { x: root.saturation * parent.width - self.width / 2; y: (1 - root.value) * parent.height - self.height / 2; background: hsv(root.hue, root.saturation, root.value); }
+    if root.active: Rectangle { border-width: Theme.border-width; border-color: Theme.field-focus; }
+    TouchArea {
+        mouse-cursor: crosshair;
+        function pick() { root.picked(clamp(self.mouse-x / self.width, 0, 1), clamp(1 - self.mouse-y / self.height, 0, 1)); }
+        pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { self.pick(); } }
+        moved => { if self.pressed { self.pick(); } }
+    }
+}
+
+export component HueField inherits Rectangle {
+    in property <float> hue;
+    in property <bool> active;
+    callback picked(float);
+    height: Theme.tag-hue-height; border-radius: self.height / 2;
+    background: @linear-gradient(90deg, hsv(0, 1, 1) 0%, hsv(60, 1, 1) 16.67%, hsv(120, 1, 1) 33.33%, hsv(180, 1, 1) 50%, hsv(240, 1, 1) 66.67%, hsv(300, 1, 1) 83.33%, hsv(360, 1, 1) 100%);
+    Knob { x: root.hue / 360 * parent.width - self.width / 2; y: (parent.height - self.height) / 2; background: hsv(root.hue, 1, 1); }
+    if root.active: Rectangle { border-radius: parent.border-radius; border-width: Theme.border-width; border-color: Theme.field-focus; }
+    TouchArea {
+        mouse-cursor: pointer;
+        function pick() { root.picked(clamp(self.mouse-x / self.width, 0, 1) * 360); }
+        pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { self.pick(); } }
+        moved => { if self.pressed { self.pick(); } }
+    }
+}

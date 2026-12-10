@@ -19,3 +19,4 @@ pub const CLEAR: [&str; 2] = ["Suche leeren", "Clear search"];
 pub const APPLY_FILTER: [&str; 2] = ["Filter übernehmen", "Apply filter"];
 pub const OPEN: [&str; 2] = ["Öffnen", "Open"];
 pub const RUN: [&str; 2] = ["Ausführen", "Run"];
+pub const MAIL_NAMES: [[&str; 2]; 3] = [["Lieferung", "Delivery"], ["Bezahlung", "Payment"], ["Termine", "Appointments"]];

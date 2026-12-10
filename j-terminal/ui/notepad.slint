@@ -1,3 +1,4 @@
+import { HoloScroll } from "holo.slint";
 import { KeyBindings, ShortcutContext } from "key-bindings.slint";
 import { Theme } from "theme.slint";
 import { MarkdownTable, NotepadTableRow } from "markdown-table.slint";
@@ -320,7 +321,7 @@ export component NotepadEditor inherits VerticalLayout {
             width: parent.width - self.x - Theme.panel-padding;
             text: root.body-label; color: Theme.placeholder; font-size: Theme.notepad-source-size;
         }
-        scroll := Flickable {
+        scroll := HoloScroll {
             visible: root.panel == 0 && !root.preview && !root.viewer-open;
             x: Theme.panel-padding; y: Theme.panel-padding;
             width: parent.width - 2 * Theme.panel-padding;
@@ -370,7 +371,7 @@ export component NotepadEditor inherits VerticalLayout {
                 }
             }
         }
-        if root.panel == 0 && root.preview && !root.viewer-open: preview-scroll := Flickable {
+        if root.panel == 0 && root.preview && !root.viewer-open: preview-scroll := HoloScroll {
             x: Theme.panel-padding; y: Theme.panel-padding;
             width: parent.width - 2 * Theme.panel-padding;
             height: parent.height - 2 * Theme.panel-padding;
@@ -596,7 +597,7 @@ export component NotepadEditor inherits VerticalLayout {
                 }
             }
             if root.choices.length == 0: Text { text: root.panel-empty; font-size: Theme.row-size; color: Theme.muted; }
-            menu-list := Flickable {
+            menu-list := HoloScroll {
                 vertical-stretch: 1;
                 content-width: self.width;
                 content-height: menu-rows.preferred-height;

@@ -12,7 +12,60 @@ export struct CalLane { x: length, y: length, w: length, h: length, color: color
 // A mark of the hours.
 export struct CalTick { x: length, label: string, strong: bool }
 
+export struct CalTicket { has-tint: bool, tint: image, index: int, foil: int, title: string, distance: string }
+
+component Ticket inherits Rectangle {
+    in property <CalTicket> data;
+    callback activate();
+    callback preview(bool);
+    accessible-role: button;
+    accessible-label: data.title + " " + data.distance;
+    accessible-action-default => { root.activate(); }
+    property <image> foil: data.has-tint ? data.tint : data.foil == 1 ? @image-url("../assets/nebula/delivery.png")
+        : data.foil == 2 ? @image-url("../assets/nebula/payment.png")
+        : data.foil == 3 ? @image-url("../assets/nebula/appointment.png") : @image-url("../assets/nebula/event.png");
+    // The cuts and the printed stub keep their proportions even on a wide ticket.
+    property <length> stub: self.width * 0.73;
+    property <length> foil-scale: self.height / 160;
+    property <length> inset: Theme.gap;
+    property <length> print-width: max(0px, stub - 2 * inset);
+    for slice[i] in [0, 20, 244, 337, 348]: Image {
+        property <length> boundary: i == 0 ? 0px : i == 1 ? 20 * root.foil-scale : i == 2
+            ? root.stub - 24 * root.foil-scale : i == 3 ? root.stub + 69 * root.foil-scale : root.width - 20 * root.foil-scale;
+        x: self.boundary; y: 0px; height: root.height;
+        width: max(0px, (i == 0 ? 20 * root.foil-scale : i == 1 ? root.stub - 24 * root.foil-scale
+            : i == 2 ? root.stub + 69 * root.foil-scale : i == 3 ? root.width - 20 * root.foil-scale : root.width) - self.x);
+        image-fit: fill; source: root.foil;
+        source-clip-x: slice; source-clip-width: i == 0 || i == 4 ? 20 : i == 1 ? 224 : i == 2 ? 93 : 11;
+    }
+    Text {
+        x: root.inset; y: Theme.border-width; width: root.print-width; height: parent.height * 0.56;
+        text: root.data.title; color: Theme.nebula-ink; font-size: Theme.ticket-title-size; font-weight: 700;
+        overflow: elide; vertical-alignment: center;
+    }
+    Text {
+        x: root.inset; y: parent.height * 0.54; width: root.print-width; height: parent.height * 0.42;
+        text: root.data.distance; color: Theme.nebula-ink; font-family: Theme.write-font; font-size: Theme.ticket-meta-size;
+        overflow: elide; vertical-alignment: center;
+    }
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.activate(); return accept; }
+            return reject;
+        }
+    }
+    if keyboard.has-focus: Rectangle { x: root.inset; width: root.print-width; y: parent.height - Theme.focus-ring; height: Theme.focus-ring; background: Theme.nebula-ink; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => { root.preview(self.has-hover); }
+        clicked => { root.activate(); }
+    }
+}
+
 export component Calendar inherits Rectangle {
+    in property <[CalTicket]> tickets;
+    callback open-ticket(int);
+    callback ticket-preview(int, bool, length, length);
     in property <[CalBand]> bands;
     in property <[CalBlock]> blocks;
     in property <[CalChip]> chips;
@@ -204,8 +257,9 @@ export component Calendar inherits Rectangle {
     Rectangle {
         y: 0px; height: Theme.cal-head-height; width: root.width;
         Text {
-            x: Theme.padding; width: max(0px, root.time-x - self.x - Theme.gap); height: parent.height - Theme.cal-head-ticks-height / 2;
-            text: root.title; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.cal-head-title-size; font-weight: Theme.title-weight; vertical-alignment: center; overflow: elide;
+            y: 0px;
+            x: Theme.padding; width: max(0px, root.time-x - self.x - Theme.gap); height: parent.height - self.y - Theme.cal-head-ticks-height / 2;
+            text: root.title; color: Theme.strong; font-family: Theme.display-font; font-size: Theme.cal-head-title-size; font-weight: Theme.title-weight; vertical-alignment: center; overflow: elide;
         }
         for tick in root.ticks: Text {
             x: tick.x + Theme.cal-tick-inset; y: parent.height - Theme.cal-head-ticks-height; height: Theme.cal-head-ticks-height;
@@ -236,6 +290,21 @@ export component Calendar inherits Rectangle {
             root.hover(false, 0px, 0px);
             root.wheel(self.mouse-x, event.delta-y != 0px ? event.delta-y : event.delta-x, event.modifiers.control, event.modifiers.shift);
             accept
+        }
+    }
+    if Theme.nebula: ticket-strip := Rectangle {
+        x: root.time-x; width: max(0px, root.width - self.x - Theme.cal-pad);
+        y: (Theme.cal-head-height - Theme.cal-head-ticks-height - self.height) / 2;
+        height: Theme.ticket-height;
+        property <int> count: min(root.tickets.length, floor((self.width + Theme.gap) / (Theme.ticket-width + Theme.gap)));
+        property <length> card-width: (self.width - max(0, self.count - 1) * Theme.gap) / max(1, self.count);
+        for data[i] in root.tickets: Rectangle {
+            x: i * (ticket-strip.card-width + Theme.gap); width: ticket-strip.card-width; height: parent.height;
+            if i < ticket-strip.count: Ticket {
+                data: data;
+                activate => { root.open-ticket(data.index); }
+                preview(active) => { root.ticket-preview(data.index, active, ticket-strip.x + parent.x + ticket-strip.card-width / 2, ticket-strip.y + ticket-strip.height); }
+            }
         }
     }
     // The edge between the day column and the hours: drag it to make the column wider or narrower.

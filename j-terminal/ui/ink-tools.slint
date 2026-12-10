@@ -1,3 +1,4 @@
+import { HoloFill } from "holo.slint";
 import { Theme } from "theme.slint";
 import { BoardUi } from "board-model.slint";
 import { BoardGlyph } from "board-ink.slint";
@@ -50,29 +51,30 @@ export component InkPicker inherits Rectangle {
     header := HorizontalLayout {
         x:Theme.popover-padding;y:0px;width:parent.width - 2*self.x;height:Theme.row-height;spacing:Theme.gap;
         Rectangle {width:Theme.label-icon-size;
-            BoardGlyph {name:"chevron-left";width:parent.width;height:self.width;tint:Theme.muted;}
+            BoardGlyph {name:"chevron-left";width:parent.width;height:self.width;tint:Theme.popup-muted;}
             TouchArea {mouse-cursor:default;clicked=>{BoardUi.menu-back();}}}
-        Text {text:BoardUi.menu-title;vertical-alignment:center;color:Theme.text;font-size:Theme.section-size;horizontal-stretch:1;}
+        Text {text:BoardUi.menu-title;vertical-alignment:center;color:Theme.popup-text;font-size:Theme.section-size;horizontal-stretch:1;}
         Text {text:colors && (root.hover>=0 ? root.hover : BoardUi.option-index)<root.custom ?
             BoardUi.options[root.hover>=0 ? root.hover : BoardUi.option-index].label : "";
-            color:Theme.muted;vertical-alignment:center;font-size:Theme.small-size;}
+            color:Theme.popup-muted;vertical-alignment:center;font-size:Theme.small-size;}
     }
     for row[i] in BoardUi.options: Rectangle {
         property<bool> custom:i==root.custom;
         x:Theme.popover-padding + (custom ? 0 : Math.mod(i,root.columns)*root.cell);
         y:header.height + (custom ? ceil(i/root.columns) : floor(i/root.columns))*root.cell;
         width:custom ? parent.width - 2*self.x : root.cell;height:custom ? Theme.side-row-height : root.cell;
-        border-radius:Theme.list-radius;background:touch.has-hover || i==BoardUi.option-index ? Theme.row-selection : transparent;
+        border-radius:Theme.list-radius;background:touch.has-hover || i==BoardUi.option-index ? Theme.popup-selected : transparent;
+        if Theme.nebula && (touch.has-hover || i==BoardUi.option-index): HoloFill {}
         accessible-role:button;accessible-label:row.label;
         if !custom: Rectangle {
             width:root.colors ? Theme.board-title-height : clamp(row.value.to-float()*1px,Theme.calendar-gap,Theme.board-tool-size);
-            height:self.width;border-radius:self.width/2;background:root.colors ? row.color : Theme.text;
-            border-color:row.on ? Theme.accent : Theme.muted;border-width:row.on ? Theme.focus-ring : root.colors ? Theme.border-width : 0px;
+            height:self.width;border-radius:self.width/2;background:root.colors ? row.color : Theme.popup-text;
+            border-color:row.on ? Theme.accent : Theme.popup-muted;border-width:row.on ? Theme.focus-ring : root.colors ? Theme.border-width : 0px;
             y:!root.colors ? Theme.gap : (parent.height - self.height)/2;
         }
         if custom || !root.colors: Text {
             y:custom ? 0px : parent.height/2;width:parent.width;height:custom ? parent.height : parent.height/2;
-            horizontal-alignment:center;vertical-alignment:center;font-size:Theme.small-size;color:row.on ? Theme.accent : Theme.text;text:row.label;
+            horizontal-alignment:center;vertical-alignment:center;font-size:Theme.small-size;color:row.on ? Theme.accent : Theme.popup-text;text:row.label;
         }
         touch := TouchArea {mouse-cursor:default;clicked=>{BoardUi.choose(i);}
             changed has-hover=>{if self.has-hover {root.hover=i;} else if root.hover==i {root.hover=-1;}}}

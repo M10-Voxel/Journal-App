@@ -1,3 +1,4 @@
+import { HoloFill, HoloScroll } from "holo.slint";
 import { KeyBindings, ShortcutContext, RoutedKey } from "key-bindings.slint";
 export { KeyBindings, ShortcutContext, RoutedKey }
 import { JournalIcons } from "journal-icons.slint";
@@ -7,9 +8,9 @@ export { NotepadChoiceRow, NotepadMarkdownRow, NotepadTableRow, NotepadTool, Not
 import { Theme } from "theme.slint";
 export { Theme }
 import { Blot, Star, KeyFace } from "flourish.slint";
-export { SettingsWindow, SettingsRow, SettingsLabels, SettingsCategory, PreferenceKey, RowControl } from "shortcuts.slint";
-import { Calendar, CalBand, CalBlock, CalChip, CalLane, CalTick } from "calendar.slint";
-export { CalBand, CalBlock, CalChip, CalLane, CalTick }
+export { SettingsWindow, SettingsRow, SettingsLabels, SettingsCategory, PreferenceKey, RowControl, PickerColor } from "shortcuts.slint";
+import { Calendar, CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket } from "calendar.slint";
+export { CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket }
 import { Footer, FooterHint, KeyCaps, KeyIcons } from "footer.slint";
 export { FooterHint, KeyIcons }
 import { ActionPopover, MenuRow, SideRow, MonthCell } from "actions.slint";
@@ -67,7 +68,7 @@ component DayHeading inherits Rectangle {
         y: Theme.day-section-top; height: parent.height - Theme.day-section-top;
         spacing: Theme.gap; alignment: start;
         Text { text: root.data.label; color: Theme.heading-color; font-family: Theme.hand-font; font-size: Theme.day-heading-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
-        Text { text: root.data.detail; color: Theme.placeholder; font-size: Theme.day-count-size; vertical-alignment: center; }
+        Text { text: root.data.detail; color: Theme.nebula ? Theme.accent : Theme.placeholder; font-size: Theme.day-count-size; vertical-alignment: center; }
     }
 }
 
@@ -104,7 +105,12 @@ component DayActivity inherits Rectangle {
             width: Theme.day-symbol-box; height: Theme.day-symbol-box; y: (parent.height - self.height) / 2;
             border-radius: Theme.block-radius;
             background: tick-touch.has-hover ? Theme.hover : transparent;
-            Image {
+            if Theme.nebula && root.data.kind == 3: Rectangle {
+                width: Theme.day-tag-icon-size; height: self.width;
+                border-width: Theme.border-width; border-color: root.data.has-color ? root.data.color : Theme.accent;
+                background: root.data.done ? self.border-color : transparent;
+            }
+            if !Theme.nebula || root.data.kind != 3: Image {
                 width: Theme.day-symbol-size; height: Theme.day-symbol-size; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                 source: root.data.icon; colorize: root.data.done || root.data.kind == 6 ? (root.data.has-color ? root.data.color : Theme.strong) : Theme.placeholder;
             }
@@ -129,7 +135,7 @@ component DayActivity inherits Rectangle {
     }
 }
 
-component DayScroll inherits Flickable {
+component DayScroll inherits HoloScroll {
     in property <length> focus-y;
     in property <length> focus-h;
     min-height: 0px;
@@ -276,6 +282,8 @@ export component Bar inherits Window {
     callback sentence-clicked(int, int);
     // The calendar beside the form
     in property <[CalBand]> cal-bands;
+    in property <[CalTicket]> cal-tickets;
+    callback open-ticket(int);
     in property <[CalBlock]> cal-blocks;
     in property <[CalChip]> cal-chips;
     in property <[CalLane]> cal-lanes;
@@ -295,6 +303,7 @@ export component Bar inherits Window {
     in property <bool> cal-focus;
     changed cal-focus => { if root.stacked { page-scroll.content-y = root.cal-focus ? min(0px, root.stage-height - root.full-height) : 0px; } }
     callback cal-mouse(int, int, length, length, bool);
+    callback ticket-preview-entry(int) -> EntryPreview;
     callback calendar-hover-preview(length, length) -> EntryPreview;
     callback calendar-keyboard-preview(int) -> EntryPreview;
     callback day-keyboard-preview() -> EntryPreview;
@@ -778,7 +787,7 @@ export component Bar inherits Window {
     // one in the calendar's lower right.
     if Theme.journal: Blot { size: Theme.blot-small; cx: self.size * 0.36; cy: root.stage-height - self.size * 0.36; }
     if Theme.journal: Blot { size: Theme.blot-large; cx: root.width - self.size * 0.36; cy: root.stage-height - self.size * 0.36; }
-    page-scroll := Flickable {
+    page-scroll := HoloScroll {
     changed content-y => { root.dismiss-preview(); }
     x: 0px; y: 0px; width: root.width; height: root.stage-height;
     // Apart only the notepad is in it (it scrolls itself); the top line has to move the window.
@@ -796,7 +805,13 @@ export component Bar inherits Window {
             // The search: an icon and a large borderless input; the day at the right.
             Rectangle {
                 visible: !root.entry-open;
+                if Theme.nebula: Text {
+                    x: Theme.padding; height: parent.height;
+                    text: ">"; color: Theme.accent; font-family: Theme.write-font;
+                    font-size: Theme.search-size; font-weight: Theme.heading-weight; vertical-alignment: center;
+                }
                 Image {
+                    visible: !Theme.nebula;
                     x: Theme.padding; y: (parent.height - self.height) / 2;
                     width: Theme.search-icon-size; height: Theme.search-icon-size;
                     source: root.search-icon; colorize: Theme.muted;
@@ -985,7 +1000,7 @@ export component Bar inherits Window {
             }
         }
         if !root.notepad-open: Rectangle { height: Theme.border-width; background: Theme.divider; }
-        if !root.entry-open && !root.notepad-open && root.commands.length > 0: Flickable {
+        if !root.entry-open && !root.notepad-open && root.commands.length > 0: HoloScroll {
             property <length> selected-y: root.commands[root.command-selected].top;
             property <length> selected-h: root.commands[root.command-selected].tall;
             function reveal() {
@@ -1295,7 +1310,7 @@ export component Bar inherits Window {
                         // The day's title, written in place.
                         if row.kind == 5 && !row.editing: Text {
                             text: row.label != "" ? row.label : root.day-title-placeholder;
-                            color: row.label != "" ? Theme.strong : Theme.placeholder; font-family: Theme.write-font; font-size: Theme.form-size;
+                            color: row.label != "" ? Theme.strong : Theme.placeholder; font-family: Theme.nebula ? Theme.display-font : Theme.write-font; font-size: Theme.nebula ? Theme.cal-head-title-size : Theme.form-size;
                             font-weight: row.label != "" ? Theme.weight-medium : Theme.weight-normal;
                             vertical-alignment: center; overflow: elide; width: parent.width;
                             TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.day-click(row.item, 0); } }
@@ -1368,8 +1383,9 @@ export component Bar inherits Window {
                                 property <length> name-width: min(name.preferred-width, Theme.day-tag-chip-max-width - self.name-x - self.pad);
                                 width: row.has-tag-icon ? self.pad * 2 + Theme.day-tag-icon-size : self.name-x + self.name-width + self.pad;
                                 height: Theme.day-tag-chip-height; y: (parent.height - self.height) / 2;
-                                border-radius: self.height / 2;
-                                background: row.color.with-alpha(Theme.day-tag-chip-alpha);
+                                border-radius: Theme.nebula ? 0px : self.height / 2;
+                                border-width: Theme.nebula ? Theme.border-width : 0px; border-color: row.color;
+                                background: Theme.nebula ? transparent : row.color.with-alpha(Theme.day-tag-chip-alpha);
                                 opacity: row.done ? Theme.day-done-opacity : 1;
                                 Image {
                                     visible: row.has-tag-icon;
@@ -1493,15 +1509,43 @@ export component Bar inherits Window {
                                 height: row.dial-row; width: row.dial-cell;
                                 border-radius: Theme.list-radius;
                                 background: dial.selected ? Theme.row-selection : transparent;
-                                Image {
+                                if Theme.nebula: Rectangle {
+                                    x: (parent.width - self.width) / 2; y: Theme.dial-top;
+                                    width: row.dial-size; height: row.dial-size;
+                                    property <length> stroke: Theme.meter-height;
+                                    property <float> portion: dial-touch.pressed || dial.value != "–"
+                                        ? clamp(((dial-touch.pressed ? dial-touch.preview : dial.raw) - dial.low) / max(1, dial.high - dial.low), 0, 1)
+                                        : 0;
+                                    Rectangle { x: 0px; y: 0px; width: parent.stroke; height: parent.height; background: Theme.dial-track; }
+                                    Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.stroke; background: Theme.dial-track; }
+                                    Rectangle { x: parent.width - parent.stroke; y: 0px; width: parent.stroke; height: parent.height; background: Theme.dial-track; }
+                                    Rectangle { x: 0px; y: parent.height - self.height; width: parent.stroke;
+                                        height: dial-touch.pressed || dial.value != "–" ? max(parent.stroke, parent.height * min(1, parent.portion * 3)) : 0px;
+                                        background: dial.color; }
+                                    Rectangle { x: 0px; y: 0px; width: parent.width * clamp(parent.portion * 3 - 1, 0, 1);
+                                        height: parent.stroke; background: dial.color; }
+                                    Rectangle { x: parent.width - parent.stroke; y: 0px; width: parent.stroke;
+                                        height: parent.height * clamp(parent.portion * 3 - 2, 0, 1); background: dial.color; }
+                                }
+                                if Theme.journal: Rectangle {
+                                    x: Theme.calendar-gap; y: Theme.dial-top + row.dial-size - self.height;
+                                    width: max(0px, parent.width - 2 * self.x); height: Theme.meter-height;
+                                    border-radius: Theme.meter-radius; background: Theme.dial-track; border-width: Theme.border-width; border-color: Theme.edge;
+                                    if dial-touch.pressed || dial.value != "–": Rectangle {
+                                        x: 0px; y: 0px; height: parent.height;
+                                        width: parent.width * clamp(((dial-touch.pressed ? dial-touch.preview : dial.raw) - dial.low) / max(1, dial.high - dial.low), 0, 1);
+                                        border-radius: Theme.meter-radius; background: dial.color;
+                                    }
+                                }
+                                if !Theme.linear-meter: Image {
                                     x: (parent.width - self.width) / 2; y: Theme.dial-top;
                                     width: row.dial-size; height: row.dial-size;
                                     source: dial-touch.pressed && dial-touch.adjusted
                                         ? root.dial-preview(dial-touch.preview, dial.low, dial.high, dial.color, row.dial-size) : dial.image;
                                 }
                                 Text {
-                                    x: 0px; y: Theme.dial-top; width: parent.width; height: row.dial-size;
-                                    text: dial-touch.pressed && dial-touch.adjusted ? "\{dial-touch.preview}" : dial.value; color: dial.value == "–" ? Theme.placeholder : Theme.strong;
+                                    x: 0px; y: Theme.dial-top; width: parent.width; height: row.dial-size - (Theme.journal ? Theme.meter-height : 0px);
+                                    text: dial-touch.pressed && (Theme.linear-meter || dial-touch.adjusted) ? "\{dial-touch.preview}" : dial.value; color: dial.value == "–" ? Theme.placeholder : Theme.strong;
                                     font-family: Theme.write-font; font-size: Theme.dial-value-size; horizontal-alignment: center; vertical-alignment: center;
                                 }
                                 Text {
@@ -1514,13 +1558,15 @@ export component Bar inherits Window {
                                     property <bool> adjusted;
                                     moved => { if self.pressed && self.steps != 0 { self.adjusted = true; } }
                                     property <int> steps: round((self.pressed-y - self.mouse-y) / Theme.dial-drag-step);
-                                    property <int> preview: clamp(dial.raw + self.steps, dial.low, dial.high);
+                                    // Absolute horizontal position covers the entire configured range. The wheel fine-tunes one step.
+                                    property <float> fraction: clamp((self.mouse-x - Theme.calendar-gap) / max(1px, self.width - 2 * Theme.calendar-gap), 0, 1);
+                                    property <int> preview: Theme.linear-meter ? dial.low + round(self.fraction * (dial.high - dial.low)) : clamp(dial.raw + self.steps, dial.low, dial.high);
                                     pointer-event(event) => {
                                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { self.adjusted = false; }
                                         if event.kind == PointerEventKind.up {
                                             if event.button == PointerEventButton.right { root.dial-set(dial.item, 0, true); }
                                             if event.button == PointerEventButton.left {
-                                                if self.adjusted || self.steps != 0 { root.dial-set(dial.item, self.preview, false); }
+                                                if Theme.linear-meter || self.adjusted || self.steps != 0 { root.dial-set(dial.item, self.preview, false); }
                                                 else { root.dial-point(dial.item, self.mouse-x - parent.width / 2, self.mouse-y - Theme.dial-top - row.dial-size / 2); }
                                             }
                                         }
@@ -1710,11 +1756,12 @@ export component Bar inherits Window {
             for name[n] in root.type-names: Rectangle {
                 height: Theme.side-row-height;
                 border-radius: Theme.list-radius;
-                background: n == root.type-selected ? Theme.row-selection : kind-touch.has-hover ? Theme.hover : transparent;
+                background: n == root.type-selected ? Theme.popup-selected : kind-touch.has-hover ? Theme.hover : transparent;
+                if Theme.nebula && (n == root.type-selected || kind-touch.has-hover): HoloFill {}
                 HorizontalLayout {
                     padding-left: Theme.popover-inset; padding-right: Theme.popover-inset; spacing: Theme.gap;
-                    Image { width: Theme.label-icon-size; height: self.width; y: (parent.height - self.height) / 2; source: root.type-icons[n]; colorize: n == root.type-selected ? Theme.strong : Theme.muted; }
-                    Text { text: name; color: Theme.strong; font-size: Theme.row-size; vertical-alignment: center; horizontal-stretch: 1; }
+                    Image { width: Theme.label-icon-size; height: self.width; y: (parent.height - self.height) / 2; source: root.type-icons[n]; colorize: n == root.type-selected ? Theme.popup-strong : Theme.popup-muted; }
+                    Text { text: name; color: Theme.popup-strong; font-size: Theme.row-size; vertical-alignment: center; horizontal-stretch: 1; }
                     KeyCaps { caps: ["Alt", "\{n + 1}"]; }
                 }
                 kind-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.form-key(21 + n, 4); root.type-list-open = false; input.focus(); } }
@@ -1752,6 +1799,7 @@ export component Bar inherits Window {
         width: root.stacked ? root.content-width : root.content-width - self.x;
         height: root.calendar-height;
         bands: root.cal-bands;
+        tickets: root.cal-tickets; open-ticket(i) => { root.open-ticket(i); }
         blocks: root.cal-blocks;
         chips: root.cal-chips;
         lanes: root.cal-lanes;
@@ -1770,6 +1818,13 @@ export component Bar inherits Window {
         caret-h: root.cal-caret-h;
         focused: root.cal-focus;
         mouse(button, kind, x, y, shift) => { root.cal-mouse(button, kind, x, y, shift); }
+        ticket-preview(index, active, x, y) => {
+            if active {
+                let target = root.ticket-preview-entry(index);
+                root.hover-preview({ source: 4, index: index, title: target.title, description: target.description,
+                    x: self.absolute-position.x + x, y: self.absolute-position.y + y, when: target.when, distance: target.distance });
+            } else { root.leave-preview(4, index); }
+        }
         hover(active, x, y) => {
             if !active {
                 if root.preview-target.source == 3 { root.leave-preview(3, root.preview-target.index); }
@@ -1878,7 +1933,7 @@ export component Bar inherits Window {
                 if self.has-hover { leave-delay.running = false; }
                 else if !root.keyboard-preview { leave-delay.running = true; }
             }
-            scroll := Flickable {
+            scroll := HoloScroll {
                 x: Theme.preview-padding; y: self.x; width: parent.width - self.x * 2;
                 height: parent.height - self.y * 2; content-width: self.width;
                 content-y <=> root.preview-scroll-y;
@@ -1896,20 +1951,20 @@ export component Bar inherits Window {
                 property <EntryPreview> target: root.preview-target;
                 changed target => { self.content-y = 0px; }
                 title := Text { x: 0px; y: 0px; width: scroll.width; height: self.preferred-height; text: root.entry-preview-title;
-                    color: Theme.strong; font-size: Theme.row-size; font-weight: Theme.weight-semibold; wrap: word-wrap; }
+                    color: Theme.popup-strong; font-size: Theme.row-size; font-weight: Theme.weight-semibold; wrap: word-wrap; }
                 when-text := Text { x: 0px; y: title.height + Theme.calendar-gap; width: scroll.width; visible: preview-card.when != "";
-                    text: preview-card.when; color: Theme.muted; font-size: Theme.preview-when-size; font-family: Theme.write-font; overflow: elide; }
+                    text: preview-card.when; color: Theme.popup-muted; font-size: Theme.preview-when-size; font-family: Theme.write-font; overflow: elide; }
                 body := StyledText { x: 0px; y: title.height + scroll.when-height + Theme.gap; width: scroll.width; height: self.preferred-height;
-                    text: body-measure.text; default-color: Theme.text; link-color: Theme.accent;
+                    text: body-measure.text; default-color: Theme.popup-text; link-color: Theme.accent;
                     default-font-family: Theme.ui-font; default-font-size: Theme.small-size; }
                 distance-text := Text { x: 0px; width: scroll.width; y: scroll.content-height - self.preferred-height;
                     visible: preview-card.distance != ""; text: preview-card.distance; horizontal-alignment: right;
-                    color: Theme.placeholder; font-size: Theme.preview-distance-size; }
+                    color: Theme.popup-placeholder; font-size: Theme.preview-distance-size; }
             }
-            if scroll.content-height > scroll.height: Rectangle { width: Theme.focus-ring; x: parent.width - Theme.popover-padding;
+            if !Theme.nebula && scroll.content-height > scroll.height: Rectangle { width: Theme.focus-ring; x: parent.width - Theme.popover-padding;
                 height: max(Theme.gap, scroll.height * scroll.height / scroll.content-height);
                 y: scroll.y - (scroll.height - self.height) * (scroll.content-y / (scroll.content-height - scroll.height));
-                border-radius: self.width; background: Theme.muted; }
+                border-radius: self.width; background: Theme.popup-muted; }
         }
     }
     board-page := BoardView {visible: BoardUi.opened; vertical: root.stacked; end-space: root.close-space;}

@@ -89,9 +89,9 @@ pub const GROUPS: &[Group] = &[
             detail: ["Öffnet das Terminal auf dem Bildschirm mit dem Mauszeiger.", "Place the terminal on the display that contains the pointer."],
             choices: &[["Oben zentriert", "Top center"], ["Bildschirmmitte", "Center of screen"]] },
         OptionText { key: Look, title: ["Aussehen", "Look"],
-            detail: ["Ruhig und dunkel wie Raycast oder wie der Journal-Stil der App: Lavendelpapier, violette Tinte, Handschrift und Sticker – hell oder bei Nacht. Angedockt bleibt es beim Raycast-Stil.",
-                "Calm and dark as Raycast, or as the app's journal look: lavender paper, violet ink, handwriting and stickers – light or at night. Docked, it keeps the Raycast look."],
-            choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"]] },
+            detail: ["Raycast, Journal auf hellem oder dunklem Lavendelpapier oder Nebula mit Terminalleisten und marmorierten Terminkarten. Angedockt gilt Raycast.",
+                "Raycast, Journal on light or dark lavender paper, or Nebula with terminal headers and marbled event tickets. The dock uses Raycast."],
+            choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"], ["Nebula", "Nebula"]] },
     ] },
     Group { page: Page::General, heading: ["Darstellung", "Appearance"], options: &[
         OptionText { key: Language, title: ["Sprache", "Language"], detail: ["Anzeigesprache für J-TerminaL.", "Display language for J-TerminaL."],
@@ -135,3 +135,13 @@ pub const GROUPS: &[Group] = &[
             choices: &[["Leseansicht", "Reader"], ["Editor", "Editor"]] },
     ] },
 ];
+
+
+pub const NEBULA_COLOR: Text = ["Nebula-Primärfarbe", "Nebula primary color"];
+pub const NEBULA_COLOR_DETAIL: Text = [
+    "Farbton und Helligkeit im Farbwähler einstellen oder einen Hex-Code eingeben.",
+    "Choose the hue and brightness visually or enter a hex color.",
+];
+pub const NEBULA_COLOR_ERROR: Text = ["Gib eine Farbe als #RRGGBB ein.", "Enter a color as #RRGGBB."];
+
+pub const APPLY_COLOR: Text = ["Anwenden", "Apply"];

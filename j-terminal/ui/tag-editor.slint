@@ -1,3 +1,5 @@
+import { HueField, SaturationField } from "color-fields.slint";
+import { HoloFill, HoloScroll } from "holo.slint";
 import { Theme } from "theme.slint";
 
 // An icon of the tag editor's grid (the first is "no icon").
@@ -41,12 +43,6 @@ export global TagEditorUi {
     callback focus-part(int);
     // Tab, the arrows (with Shift), Enter and Esc.
     callback key(string, bool);
-}
-
-component Knob inherits Rectangle {
-    width: Theme.tag-knob; height: self.width; border-radius: self.width / 2;
-    border-width: Theme.tag-knob-ring; border-color: Theme.tag-knob-light;
-    drop-shadow-blur: Theme.tag-knob-ring; drop-shadow-color: Theme.tag-knob-shadow;
 }
 
 // The keys an input hands to the editor: everything that moves between the parts, keeps or leaves.
@@ -131,44 +127,26 @@ export component TagEditor inherits Rectangle {
                 height: Theme.section-height + Theme.popover-padding; padding-top: Theme.popover-padding; spacing: Theme.gap;
                 Rectangle { width: Theme.tag-dot; height: self.width; y: (parent.height - self.height) / 2; border-radius: self.width / 2; background: TagEditorUi.color; }
                 Text { text: TagEditorUi.heading; color: Theme.heading-color; font-family: Theme.hand-font; font-size: Theme.section-size; font-weight: Theme.heading-weight; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Text { text: TagEditorUi.icon-name; color: Theme.placeholder; font-size: Theme.section-size; vertical-alignment: center; overflow: elide; max-width: Theme.side-value-width; }
+                Text { text: TagEditorUi.icon-name; color: Theme.popup-placeholder; font-size: Theme.section-size; vertical-alignment: center; overflow: elide; max-width: Theme.side-value-width; }
             }
             name-input := EditorInput {
                 text: TagEditorUi.name; placeholder: TagEditorUi.name-label; active: TagEditorUi.part == 0; reset: TagEditorUi.reset;
                 edited(text) => { TagEditorUi.name-edited(text); }
                 focused => { if TagEditorUi.part != 0 { TagEditorUi.focus-part(0); } }
             }
-            // Saturation from left to right, brightness from bottom to top, in the hue chosen.
-            field := Rectangle {
-                height: Theme.tag-field-height; border-radius: Theme.block-radius; clip: true;
-                border-width: TagEditorUi.part == 1 ? Theme.border-width : 0px; border-color: Theme.field-focus;
-                background: hsv(TagEditorUi.hue, 1, 1);
-                Rectangle { background: @linear-gradient(90deg, Theme.tag-knob-light 0%, Theme.tag-knob-light.with-alpha(0) 100%); }
-                Rectangle { background: @linear-gradient(180deg, Theme.tag-field-dark.with-alpha(0) 0%, Theme.tag-field-dark 100%); }
-                Knob { x: TagEditorUi.saturation * parent.width - self.width / 2; y: (1 - TagEditorUi.value) * parent.height - self.height / 2; background: TagEditorUi.color; }
-                TouchArea {
-                    mouse-cursor: crosshair;
-                    pointer-event(event) => { if event.kind == PointerEventKind.down { TagEditorUi.field(self.mouse-x / self.width, self.mouse-y / self.height); } }
-                    moved => { if self.pressed { TagEditorUi.field(self.mouse-x / self.width, self.mouse-y / self.height); } }
-                }
+            SaturationField {
+                hue: TagEditorUi.hue; saturation: TagEditorUi.saturation; value: TagEditorUi.value;
+                active: TagEditorUi.part == 1;
+                picked(s, v) => { TagEditorUi.field(s, 1 - v); }
             }
-            // The hue.
-            Rectangle {
-                height: Theme.tag-hue-height; border-radius: self.height / 2;
-                background: @linear-gradient(90deg, hsv(0, 1, 1) 0%, hsv(60, 1, 1) 16.67%, hsv(120, 1, 1) 33.33%, hsv(180, 1, 1) 50%, hsv(240, 1, 1) 66.67%, hsv(300, 1, 1) 83.33%, hsv(360, 1, 1) 100%);
-                Knob { x: TagEditorUi.hue / 360 * parent.width - self.width / 2; y: (parent.height - self.height) / 2; background: hsv(TagEditorUi.hue, 1, 1); }
-                TouchArea {
-                    pointer-event(event) => { if event.kind == PointerEventKind.down { TagEditorUi.hue-at(max(0, min(1, self.mouse-x / self.width)) * 360); } }
-                    moved => { if self.pressed { TagEditorUi.hue-at(max(0, min(1, self.mouse-x / self.width)) * 360); } }
-                }
-            }
+            HueField { hue: TagEditorUi.hue; picked(h) => { TagEditorUi.hue-at(h); } }
             // The app's swatches.
             HorizontalLayout {
                 alignment: space-between;
                 for swatch[i] in TagEditorUi.swatches: Rectangle {
                     width: Theme.tag-swatch; height: self.width; border-radius: self.width / 2; background: swatch;
                     border-width: TagEditorUi.swatch == i ? Theme.tag-knob-ring : 0px;
-                    border-color: TagEditorUi.part == 2 ? Theme.field-focus : Theme.strong;
+                    border-color: TagEditorUi.part == 2 ? Theme.field-focus : Theme.popup-strong;
                     TouchArea { mouse-cursor: pointer; clicked => { TagEditorUi.pick-swatch(i); } }
                 }
             }
@@ -188,7 +166,7 @@ export component TagEditor inherits Rectangle {
                     focused => { if TagEditorUi.part != 4 { TagEditorUi.focus-part(4); } }
                 }
             }
-            icon-grid := Flickable {
+            icon-grid := HoloScroll {
                 height: min(Theme.tag-icon-rows * Theme.tag-icon-cell, Math.ceil(TagEditorUi.icons.length / Theme.side-icon-columns) * Theme.tag-icon-cell);
                 content-height: Math.ceil(TagEditorUi.icons.length / Theme.side-icon-columns) * Theme.tag-icon-cell;
                 property <length> grid-x: (self.width - Theme.side-icon-columns * Theme.tag-icon-cell) / 2;
@@ -202,9 +180,10 @@ export component TagEditor inherits Rectangle {
                     width: Theme.tag-icon-cell - Theme.calendar-gap; height: self.width;
                     border-radius: Theme.block-radius;
                     background: Theme.row-fill(line.selected, touch.has-hover, touch.pressed);
+                    if Theme.nebula && (line.selected || touch.has-hover): HoloFill {}
                     border-width: line.selected && TagEditorUi.part == 4 ? Theme.border-width : 0px; border-color: Theme.field-focus;
-                    if line.has-icon: Image { width: Theme.icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: line.icon; colorize: line.selected ? TagEditorUi.color : Theme.muted; }
-                    if !line.has-icon: Text { text: "–"; color: Theme.muted; font-size: Theme.row-size; horizontal-alignment: center; vertical-alignment: center; }
+                    if line.has-icon: Image { width: Theme.icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: line.icon; colorize: line.selected ? TagEditorUi.color : Theme.popup-muted; }
+                    if !line.has-icon: Text { text: "–"; color: Theme.popup-muted; font-size: Theme.row-size; horizontal-alignment: center; vertical-alignment: center; }
                     touch := TouchArea { mouse-cursor: pointer; clicked => { TagEditorUi.pick-icon(i); } }
                 }
             }

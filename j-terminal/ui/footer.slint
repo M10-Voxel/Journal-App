@@ -1,3 +1,4 @@
+import { HoloFill } from "holo.slint";
 import { Theme } from "theme.slint";
 import { Flower, KeyFace } from "flourish.slint";
 
@@ -66,6 +67,10 @@ export component Footer inherits Rectangle {
     private property <bool> showing-toast: root.toast != "" && !root.toast-hidden;
 
     height: Theme.footer-height;
+    background: Theme.nebula ? Theme.nebula-paper : transparent;
+    property <color> ink: Theme.nebula ? Theme.nebula-ink : Theme.muted;
+    property <color> error-ink: Theme.nebula ? Theme.nebula-footer-error : Theme.error;
+    property <color> success-ink: Theme.nebula ? Theme.nebula-footer-success : Theme.success;
     Rectangle { y: 0px; height: Theme.border-width; background: Theme.divider; }
     HorizontalLayout {
         padding-left: Theme.padding - Theme.gap; padding-right: Theme.gap;
@@ -76,7 +81,7 @@ export component Footer inherits Rectangle {
             alignment: start;
             Rectangle {
                 width: Theme.footer-menu-size; height: self.width; y: (parent.height - self.height) / 2;
-                background: Theme.journal ? transparent : Theme.row-fill(root.menu-open, menu-touch.has-hover, menu-touch.pressed); animate background { duration: Theme.hover-time; }
+                background: Theme.nebula || Theme.journal ? transparent : Theme.row-fill(root.menu-open, menu-touch.has-hover, menu-touch.pressed); animate background { duration: Theme.hover-time; }
                 border-radius: Theme.block-radius;
                 accessible-role: button; accessible-label: root.menu-label;
                 accessible-action-default => { root.menu(); }
@@ -86,28 +91,44 @@ export component Footer inherits Rectangle {
                     y: (parent.height - self.height) / 2 + (menu-touch.has-hover || root.menu-open ? -1px : 0px);
                     opacity: menu-touch.has-hover || root.menu-open ? 1 : 0.85;
                 }
-                if !Theme.journal: Rectangle {
+                if !Theme.journal && !Theme.nebula: Rectangle {
                     x: (parent.width - Theme.footer-icon-size) / 2;
                     y: (parent.height - Theme.footer-menu-line-gap) / 2 - Theme.footer-menu-stroke;
                     width: Theme.footer-icon-size; height: Theme.footer-menu-stroke;
-                    border-radius: self.height / 2; background: root.menu-open || menu-touch.has-hover ? Theme.strong : Theme.muted;
+                    border-radius: self.height / 2; background: Theme.nebula ? Theme.nebula-prompt : root.menu-open || menu-touch.has-hover ? Theme.strong : Theme.muted;
                 }
-                if !Theme.journal: Rectangle {
+                if !Theme.journal && !Theme.nebula: Rectangle {
                     x: (parent.width - Theme.footer-icon-size) / 2;
                     y: (parent.height + Theme.footer-menu-line-gap) / 2;
                     width: Theme.footer-icon-size * 0.65; height: Theme.footer-menu-stroke;
-                    border-radius: self.height / 2; background: root.menu-open || menu-touch.has-hover ? Theme.strong : Theme.muted;
+                    border-radius: self.height / 2; background: Theme.nebula ? Theme.nebula-prompt : root.menu-open || menu-touch.has-hover ? Theme.strong : Theme.muted;
+                }
+                if Theme.nebula: Rectangle {
+                    x: -Theme.calendar-gap; y: (parent.height - self.height) / 2;
+                    width: Theme.nebula-orbit-size; height: self.width;
+                    if root.menu-open || menu-touch.has-hover: Rectangle {
+                        x: -Theme.border-width; y: self.x;
+                        width: parent.width + 2 * Theme.border-width; height: self.width;
+                        border-radius: self.width / 2; background: Theme.nebula-footer-hover;
+                    }
+                    Image { width: parent.width; height: parent.height; source: @image-url("../assets/nebula/orbit.svg"); }
+                    Rectangle {
+                        x: (parent.width - self.width) / 2; y: self.x;
+                        width: Theme.nebula-orbit-dot; height: self.width; border-radius: self.width / 2;
+                        background: Theme.nebula-prompt;
+                    }
                 }
                 menu-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.menu(); } }
             }
             if root.showing-toast: Image {
                 width: Theme.footer-icon-size; height: Theme.footer-icon-size; y: (parent.height - self.height) / 2;
                 source: root.toast-is-error ? root.error-icon : root.success-icon;
-                colorize: root.toast-is-error ? Theme.error : Theme.success;
+                colorize: root.toast-is-error ? root.error-ink : root.success-ink;
             }
             status := Text {
+                font-family: Theme.nebula ? Theme.write-font : Theme.ui-font;
                 text: root.showing-toast ? root.toast : root.label;
-                color: root.showing-toast ? (root.toast-is-error ? Theme.error : Theme.text) : Theme.muted;
+                color: root.showing-toast ? (root.toast-is-error ? root.error-ink : Theme.nebula ? root.success-ink : Theme.text) : root.ink;
                 font-size: root.date && !root.showing-toast ? Theme.footer-date-size : Theme.footer-size;
                 vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
                 // The whole message while the pointer is on it.
@@ -121,7 +142,7 @@ export component Footer inherits Rectangle {
                 // Only the icon lights up, as the day arrows do.
                 Image {
                     width: Theme.footer-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                    source: icon; colorize: create-touch.pressed ? Theme.accent : create-touch.has-hover ? Theme.strong : Theme.muted;
+                    source: icon; colorize: Theme.nebula ? (create-touch.has-hover ? Theme.nebula-prompt : root.ink) : create-touch.pressed ? Theme.accent : create-touch.has-hover ? Theme.strong : Theme.muted;
                 }
                 create-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.create(i); } }
             }
@@ -134,16 +155,17 @@ export component Footer inherits Rectangle {
                 height: Theme.footer-hint-height;
                 y: (parent.height - self.height) / 2;
                 border-radius: Theme.block-radius;
-                background: Theme.journal ? transparent : Theme.row-fill(hint.action == 1 && root.actions-open, hint-touch.has-hover, hint-touch.pressed); animate background { duration: Theme.hover-time; }
+                background: Theme.nebula ? (hint-touch.has-hover || (hint.action == 1 && root.actions-open) ? Theme.nebula-footer-hover : transparent) : Theme.journal ? transparent : Theme.row-fill(hint.action == 1 && root.actions-open, hint-touch.has-hover, hint-touch.pressed); animate background { duration: Theme.hover-time; }
                 accessible-role: button; accessible-label: hint.label;
                 accessible-action-default => { root.action(hint.action); }
                 // The journal look: under the pointer (or while its card is open) a key, as the app's buttons.
                 if Theme.journal && (hint-touch.has-hover || (hint.action == 1 && root.actions-open)): KeyFace {
                     kind: hint.action == 1 && root.actions-open ? 1 : 0; hovered: hint-touch.has-hover;
                 }
+                if Theme.nebula && (hint-touch.has-hover || (hint.action == 1 && root.actions-open)): HoloFill { positive: hint.action == 0; }
                 hint-row := HorizontalLayout {
                     padding-left: Theme.footer-gap / 2; padding-right: Theme.footer-gap / 2; spacing: Theme.footer-gap;
-                    Text { text: hint.label; color: hint.action == 0 || root.actions-open ? Theme.strong : Theme.muted; font-size: Theme.footer-size; font-weight: hint.action == 0 ? Theme.weight-medium : Theme.weight-normal; vertical-alignment: center; }
+                    Text { text: hint.label; font-family: Theme.nebula ? Theme.write-font : Theme.ui-font; color: Theme.nebula ? root.ink : hint.action == 0 || root.actions-open ? Theme.strong : Theme.muted; font-size: Theme.footer-size; font-weight: hint.action == 0 ? Theme.weight-medium : Theme.weight-normal; vertical-alignment: center; }
                     KeyCaps { caps: hint.caps; lit: hint.action == 1 && root.actions-open; }
                 }
                 hint-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.action(hint.action); } }
@@ -156,6 +178,6 @@ export component Footer inherits Rectangle {
         height: whole.preferred-height + Theme.gap;
         background: Theme.popover-background; border-radius: Theme.block-radius; border-width: Theme.popover-border-width; border-color: Theme.popover-border;
         drop-shadow-color: Theme.journal ? Theme.popover-shadow : transparent; drop-shadow-offset-x: Theme.popover-shadow-x; drop-shadow-offset-y: Theme.flat-shadow-y;
-        whole := Text { x: Theme.gap; width: parent.width - Theme.gap * 2; text: status.text; color: status.color; font-size: Theme.footer-size; wrap: word-wrap; vertical-alignment: center; }
+        whole := Text { x: Theme.gap; width: parent.width - Theme.gap * 2; text: status.text; color: Theme.nebula ? Theme.popup-text : status.color; font-size: Theme.footer-size; wrap: word-wrap; vertical-alignment: center; }
     }
 }

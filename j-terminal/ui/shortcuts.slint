@@ -1,3 +1,6 @@
+import { HueField, SaturationField, PickerColor } from "color-fields.slint";
+export { PickerColor }
+import { HoloScroll } from "holo.slint";
 import { Theme } from "theme.slint";
 import { KeyBindings, ShortcutContext } from "key-bindings.slint";
 import { JournalIcons } from "journal-icons.slint";
@@ -69,6 +72,16 @@ export component SettingsWindow inherits Window {
     callback run-action(string) -> string;
     callback submit-text(string, string) -> string;
     // The row whose field is open for typing (-1: none).
+    pure callback parse-picker-color(string) -> PickerColor;
+    pure callback picker-hex(float, float, float) -> string;
+    private property <PickerColor> picker;
+    private property <int> picker-part;
+    private property <bool> entry-is-color: root.entry-row >= 0 && root.entry-row < root.rows.length
+        && root.rows[root.entry-row].id == "appearance:nebula-color";
+    function update-picker(h: float, s: float, v: float) {
+        root.picker = { hue: h, saturation: s, value: v, valid: true };
+        entry-input.text = root.picker-hex(h, s, v);
+    }
     private property <int> entry-row: -1;
     private property <bool> entry-secret: root.entry-row >= 0 && root.entry-row < root.rows.length && root.rows[root.entry-row].secret;
     private property <string> entry-label: root.entry-row >= 0 && root.entry-row < root.rows.length ? root.rows[root.entry-row].action : "";
@@ -155,8 +168,11 @@ export component SettingsWindow inherits Window {
             root.error = root.run-action(row.id);
         } else if row.control == RowControl.text {
             root.entry-row = index;
-            entry-input.text = "";
+            root.picker-part = 0;
+            entry-input.text = root.entry-is-color ? row.value : "";
+            if root.entry-is-color { root.picker = root.parse-picker-color(row.value); }
             entry-input.focus();
+            entry-input.select-all();
             return;
         } else if row.id != "" {
             root.recording-id = row.id;
@@ -197,7 +213,25 @@ export component SettingsWindow inherits Window {
             if root.entry-row >= 0 {
                 if raw.text == Key.Escape { if !raw.repeat { root.close-entry(); } return accept; }
                 if raw.text == Key.Return { if !raw.repeat { root.submit-entry(); } return accept; }
-                if raw.text == Key.Tab || raw.text == Key.Backtab { return accept; }
+                if raw.text == Key.Tab || raw.text == Key.Backtab {
+                    if root.entry-is-color {
+                        let step = raw.modifiers.shift || raw.text == Key.Backtab ? -1 : 1;
+                        root.picker-part = mod(root.picker-part + step + 3, 3);
+                        if root.picker-part == 0 { entry-input.focus(); entry-input.select-all(); }
+                        else { picker-keys.focus(); }
+                    }
+                    return accept;
+                }
+                if root.entry-is-color && root.picker-part != 0 {
+                    let x = raw.text == Key.RightArrow ? 1 : raw.text == Key.LeftArrow ? -1 : 0;
+                    let y = raw.text == Key.UpArrow ? 1 : raw.text == Key.DownArrow ? -1 : 0;
+                    if x != 0 || y != 0 {
+                        if root.picker-part == 1 {
+                            root.update-picker(root.picker.hue, clamp(root.picker.saturation + x * 0.02, 0, 1), clamp(root.picker.value + y * 0.02, 0, 1));
+                        } else { root.update-picker(mod(root.picker.hue + (x + y) * 4 + 360, 360), root.picker.saturation, root.picker.value); }
+                        return accept;
+                    }
+                }
                 return reject;
             }
             let event = KeyBindings.translate(ShortcutContext.window, raw);
@@ -371,7 +405,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            sidebar-list := Flickable {
+            sidebar-list := HoloScroll {
                 y: search-box.y + search-box.height + Theme.settings-text-gap;
                 height: max(0px, parent.height - self.y); width: parent.width;
                 content-width: self.width; content-height: side-entries.preferred-height;
@@ -431,7 +465,7 @@ export component SettingsWindow inherits Window {
         }
         Rectangle { x: root.sidebar-width; width: Theme.border-width; background: Theme.settings-divider; }
 
-        list := Flickable {
+        list := HoloScroll {
             x: root.sidebar-width + Theme.border-width; y: Theme.settings-caption-height;
             width: parent.width - self.x; height: parent.height - self.y;
             content-width: self.width; content-height: entries.preferred-height;
@@ -544,7 +578,8 @@ export component SettingsWindow inherits Window {
             TouchArea { clicked => { root.close-entry(); } }
             Rectangle {
                 width: min(Theme.settings-entry-width, root.width - root.sidebar-width - Theme.settings-padding * 2);
-                height: Theme.settings-entry-height;
+                property <length> picker-height: Theme.tag-field-height + Theme.tag-hue-height + Theme.gap * 3;
+                height: Theme.settings-entry-height + (root.entry-is-color ? self.picker-height + Theme.settings-entry-height : 0px);
                 x: parent.width - self.width - Theme.settings-padding - Theme.settings-row-inset;
                 y: clamp(root.anchor-top + root.anchor-height + self.height < root.height
                     ? root.anchor-top + root.anchor-height : root.anchor-top - self.height,
@@ -552,17 +587,57 @@ export component SettingsWindow inherits Window {
                 background: Theme.settings-category-background; border-radius: Theme.settings-card-radius;
                 border-width: Theme.border-width; border-color: Theme.settings-focus-outline;
                 TouchArea { mouse-cursor: text; clicked => { entry-input.focus(); } }
+                picker-keys := FocusScope { width: 0px; height: 0px; }
+                if root.entry-is-color: SaturationField {
+                    x: Theme.gap; y: Theme.gap; width: parent.width - 2 * self.x;
+                    hue: root.picker.hue; saturation: root.picker.saturation; value: root.picker.value; active: root.picker-part == 1;
+                    picked(s, v) => { root.picker-part = 1; picker-keys.focus(); root.update-picker(root.picker.hue, s, v); }
+                }
+                if root.entry-is-color: HueField {
+                    x: Theme.gap; y: Theme.tag-field-height + 2 * Theme.gap; width: parent.width - 2 * self.x;
+                    hue: root.picker.hue; active: root.picker-part == 2;
+                    picked(h) => { root.picker-part = 2; picker-keys.focus(); root.update-picker(h, root.picker.saturation, root.picker.value); }
+                }
+                if root.entry-is-color: Rectangle {
+                    x: Theme.gap; y: parent.picker-height + (Theme.settings-entry-height - self.height) / 2;
+                    width: Theme.settings-color-swatch; height: self.width;
+                    background: hsv(root.picker.hue, root.picker.saturation, root.picker.value);
+                    border-width: Theme.border-width; border-color: Theme.settings-focus-outline;
+                }
                 if entry-input.text == "": Text {
-                    x: entry-input.x; width: entry-input.width; text: root.entry-label;
+                    x: entry-input.x; y: entry-input.y; height: entry-input.height; width: entry-input.width; text: root.entry-label;
                     color: Theme.settings-placeholder; font-size: Theme.settings-row-size; vertical-alignment: center; overflow: elide;
                 }
                 entry-input := TextInput {
-                    x: Theme.settings-key-inset; width: parent.width - self.x * 2; height: parent.height;
+                    x: root.entry-is-color ? Theme.settings-color-swatch + 2 * Theme.gap : Theme.settings-key-inset;
+                    y: root.entry-is-color ? parent.picker-height : 0px;
+                    width: parent.width - self.x - Theme.settings-key-inset; height: Theme.settings-entry-height;
                     single-line: true; vertical-alignment: center;
                     input-type: root.entry-secret ? InputType.password : InputType.text;
                     color: Theme.settings-text; font-size: Theme.settings-row-size;
                     selection-background-color: Theme.settings-selection; selection-foreground-color: Theme.settings-text;
                     accessible-label: root.entry-label;
+                    changed has-focus => { if self.has-focus { root.picker-part = 0; } }
+                    edited => {
+                        if root.entry-is-color {
+                            let next = root.parse-picker-color(self.text);
+                            if next.valid { root.picker = next; }
+                        }
+                    }
+                }
+                if root.entry-is-color: HorizontalLayout {
+                    x: Theme.gap; y: parent.height - Theme.settings-entry-height; width: parent.width - 2 * self.x;
+                    height: Theme.settings-entry-height - Theme.gap; spacing: Theme.gap; alignment: end;
+                    for label[i] in [root.labels.reset, root.labels.apply]: Rectangle {
+                        width: button-text.preferred-width + 2 * Theme.settings-key-inset;
+                        border-width: Theme.border-width; border-color: Theme.settings-focus-outline;
+                        border-radius: Theme.settings-tile-radius;
+                        background: press.has-hover ? Theme.settings-selection : transparent;
+                        accessible-role: button; accessible-label: label;
+                        accessible-action-default => { if i == 0 { entry-input.text = ""; } root.submit-entry(); }
+                        button-text := Text { text: label; color: Theme.settings-text; font-size: Theme.settings-row-size; horizontal-alignment: center; vertical-alignment: center; }
+                        press := TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { entry-input.text = ""; } root.submit-entry(); } }
+                    }
                 }
             }
         }

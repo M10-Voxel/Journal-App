@@ -1,3 +1,4 @@
+import { HoloScroll } from "holo.slint";
 // The analysis (/Auswertung): a week's, month's, quarter's or year's evaluation over the whole window, as the Journal
 // app shows it in its overviews (PeriodNotes.tsx). The chart arrives in the app's SVG units (viewBox 640 × 190) and is
 // only scaled here, so both draw the same graph. src/analysis.rs computes everything; this file only places it.
@@ -342,7 +343,7 @@ export component AnalysisView inherits Rectangle {
         }
     }
 
-    flick := Flickable {
+    flick := HoloScroll {
         x: 0px; y: Theme.line-height; width: root.width; height: root.height - Theme.line-height;
         content-width: self.width; content-height: body.preferred-height;
         body := VerticalLayout {
