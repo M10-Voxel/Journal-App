@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 # The journal's data, from the branch `Windows` (see CLAUDE.md). Releases pin it by git commit instead.
-journal-core = { path = "../../Journal-App/crates/journal-core" }
+journal-core = { path = "../../Journal-App/crates/journal-core", features = ["mail"] }
 # The same version as journal-core's (bundled there), for a read-only look before opening.
 rusqlite = "0.37"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }

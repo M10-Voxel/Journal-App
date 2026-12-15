@@ -228,7 +228,7 @@ pub struct View {
 
 /// The open actions: what they are about and the lines left after the search.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MenuView { pub title: String, pub items: Vec<actions::Item>, pub pick: usize, pub app_menu: bool }
+pub struct MenuView { pub title: String, pub items: Vec<actions::Item>, pub pick: usize, pub app_menu: bool, pub mail_inbox: bool }
 
 /// Where the keyboard is, for the footer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -271,6 +271,7 @@ pub struct Effect {
     pub turn_page: bool,
     /// The settings window is to open.
     pub settings: bool,
+    pub mail_proposal: Option<String>,
     /// The search bar gets this text.
     pub search: Option<String>,
     pub search_cursor: Option<usize>,
@@ -349,6 +350,7 @@ pub struct NotepadChoice {
 }
 
 pub struct Form {
+    pub(crate) mail_draft: Option<(NaiveDate, journal_core::storage::Entry)>,
     pub(crate) journal: Option<Journal>,
     pub board_scopes: Option<Vec<crate::board::Period>>,
     snapshot: Option<Snapshot>,
@@ -370,6 +372,7 @@ pub struct Form {
     editor: Editor,
     /// The actions behind Strg+K, while open.
     pub menu: Option<actions::Menu>,
+    mail_proposals: Vec<journal_core::mail_review::Candidate>,
     /// Creating was tried: a missing title is named from now on.
     tried: bool,
     last_saved: Option<Saved>,
@@ -579,11 +582,11 @@ impl Form {
     pub fn at(journal: Option<Journal>, language: Language, today: NaiveDate, minutes: u32) -> Self {
         let snapshot = journal.as_ref().and_then(|journal| Snapshot::load(&journal.store, today).ok());
         let v = Values::default();
-        Form { journal, snapshot, language, preferences: Default::default(), today, now: minutes, backup: v.clone(), v, active: TITLE, buffer: String::new(), row_error: None, query: String::new(),
+        Form { mail_draft: None, journal, snapshot, language, preferences: Default::default(), today, now: minutes, backup: v.clone(), v, active: TITLE, buffer: String::new(), row_error: None, query: String::new(),
             pick: 0, editor: Editor::default(), menu: None, tried: false, last_saved: None, status: None, flash: None,
             metrics: Metrics::default(), options: None, options_backup: Values::default(), cal_top: repeat::shift(today, -1), cal_offset: 0.0, cal_target: None,
             cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_items: Vec::new(), shown_metrics: Metrics::default(),
-            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
+            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), mail_proposals: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
             templates: Default::default(), template: None, fill: None, fill_epoch: 0, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
     }
 
@@ -668,11 +671,10 @@ impl Form {
         Ok(Some(outcome))
     }
 
-    /// Reads the journal again when it changed (or the day did); true when it did.
-    /// Everything read anew (tests: changes written through the same connection).
-    #[cfg(test)]
+    /// Refresh the snapshot after writes through this same SQLite connection.
     pub fn reload(&mut self) { if let (Some(journal), Some(snapshot)) = (&self.journal, &mut self.snapshot) { let _ = snapshot.reload(&journal.store); } }
 
+    /// Reads the journal again when it changed (or the day did); true when it did.
     pub fn refresh(&mut self) -> bool {
         let (today, minutes) = if self.fixed_clock { (self.today, self.now) } else { now() };
         let changed = match (&self.journal, &mut self.snapshot) {
@@ -2376,6 +2378,10 @@ impl Form {
     }
 
     /// When the calendar's item `index` is (its first and last day, its times).
+    pub fn mail_calendar_day(&self, y: f32) -> Option<NaiveDate> {
+        (y >= self.shown_metrics.head_h).then(|| calendar::day_at(&self.shown_layout, y)).flatten()
+    }
+
     pub fn calendar_item(&self, index: usize) -> Option<&calendar::Item> { self.shown_items.get(index) }
 
     pub fn calendar_preview_entry(&self, index: usize) -> Option<&journal_core::storage::Entry> {
@@ -2897,6 +2903,7 @@ impl Form {
     /// The days shown open: the ones clicked open, and the draft's day while an entry is made (not while marking).
     fn open_days(&self) -> BTreeSet<NaiveDate> {
         let mut open = self.cal_open.clone();
+        if let Some((date, _)) = &self.mail_draft { open.insert(*date); }
         // The day gone through is open, so every entry on it stands on its own (no dots).
         if let Some(browse) = &self.browse { open.insert(browse.day); }
         if self.entry_open && self.dirty() && self.mark.is_none() { open.insert(self.v.days.iter().next().copied().unwrap_or(self.today)); }
@@ -2917,6 +2924,7 @@ impl Form {
 
     /// The day the calendar should keep in view: the cursor, else where the draft is.
     fn cal_wanted(&self) -> Option<NaiveDate> {
+        if let Some((date, _)) = &self.mail_draft { return Some(*date); }
         if let Some(Options::Calendar(c)) = self.options { return Some(c.day); }
         if let Some(browse) = &self.browse { return Some(browse.day); }
         if self.entry_open && self.dirty() { return self.v.days.iter().next().copied().or(Some(self.today)); }
@@ -2942,6 +2950,7 @@ impl Form {
         if let Some(snapshot) = &self.snapshot {
             for (date, entries) in &snapshot.days {
                 for entry in entries.iter().filter(|entry| entry.plan.is_none()) {
+                    if self.mail_draft.as_ref().is_some_and(|(_, draft)| draft.calendar_uid.is_some() && draft.calendar_uid == entry.calendar_uid) { continue; }
                     if self.entry_open && self.editing.as_ref().is_some_and(|(_, original)| original.id == entry.id) { continue; }
                     let mut item = Item::from_entry(*date, entry, self.color_of(entry.tag.as_deref()));
                     item.icon = self.icon_of(entry.icon.as_deref(), entry.tag.as_deref()).to_string();
@@ -2949,7 +2958,13 @@ impl Form {
                 }
             }
         }
-        if self.entry_open && self.dirty() { self.draft_items(outcome, &mut items); }
+        if let Some((date, entry)) = &self.mail_draft {
+            let mut item = Item::from_entry(*date, entry, self.color_of(entry.tag.as_deref()));
+            item.entry_id = None;
+            item.fresh = true;
+            item.icon = "mail".into();
+            items.push(item);
+        } else if self.entry_open && self.dirty() { self.draft_items(outcome, &mut items); }
         items
     }
 
@@ -3270,12 +3285,27 @@ impl Form {
         Effect { focus: Some(Pane::Menu), ..Effect::default() }
     }
 
+    fn reload_mail_proposals(&mut self) {
+        use journal_core::mail_review::Queue;
+        self.mail_proposals.clear();
+        let Some(journal) = &self.journal else { return; };
+        match Queue::open(&journal.vault).and_then(|queue| queue.map_or(Ok(Vec::new()), |queue| queue.list())) {
+            Ok(items) => self.mail_proposals = items,
+            Err(error) => self.status = Some((error, true)),
+        }
+    }
+
+    pub fn mail_status(&mut self, text: String, error: bool) {
+        self.status = Some((text, error));
+    }
+
     pub fn toggle_app_menu(&mut self) -> Effect {
         if self.menu.as_ref().is_some_and(|menu| menu.app_menu) { return self.close_menu(); }
         self.close_menu();
         if self.pane.edit.is_some() {
             let _ = self.with_pane(|pane, cx| pane.key(cx, day_pane::K::Escape, day_pane::Mods::default()));
         }
+        self.reload_mail_proposals();
         self.menu = Some(actions::Menu { app_menu: true, ..actions::Menu::default() });
         Effect { focus: Some(Pane::Menu), ..Effect::default() }
     }
@@ -3283,6 +3313,7 @@ impl Form {
     /// The actions (or a picker opened from them) close; the keyboard goes back where it was.
     pub fn close_menu(&mut self) -> Effect {
         self.menu = None;
+        self.mail_proposals.clear();
         self.applying = None;
         if self.pane.side.is_some() {
             let out = self.pane.close_side();
@@ -3328,7 +3359,23 @@ impl Form {
         let title: String;
         if menu.app_menu {
             title = String::new();
-            items.push(ActionItem::new(ActionId::Settings, 0, "settings", at.settings));
+            use crate::texts::{mail, settings::tr};
+            if menu.mail_inbox {
+                items.push(ActionItem::new(ActionId::MailBack, 0, "arrow-left", tr(mail::BACK, self.language)));
+                items.extend(self.mail_proposals.iter().enumerate().map(|(index, item)| {
+                    ActionItem::new(ActionId::MailProposal(index), 0, "mail", &item.entry.text)
+                        .value(format!("{} {}", item.date, item.entry.time.as_deref().unwrap_or("")).trim_end().to_owned())
+                }));
+            } else {
+                // New mails first (only when there are some); the accounts live in the settings.
+                if !self.mail_proposals.is_empty() {
+                    items.push(ActionItem::new(ActionId::MailInbox, 0, "mail", tr(mail::INBOX, self.language)).value(self.mail_proposals.len().to_string()));
+                }
+                items.push(ActionItem::new(ActionId::Settings, 0, "settings", at.settings));
+                let mut quit = ActionItem::new(ActionId::Quit, 0, "power", at.quit);
+                quit.danger = true;
+                items.push(quit);
+            }
         } else if let Some(draft) = self.notepad.as_ref().filter(|_| self.notepad_modal()) {
             title = if draft.panel == 1 { at.notepad.to_string() } else if draft.title().is_empty() { notepad_texts(self.language).untitled.to_string() } else { draft.title().to_string() };
             if draft.panel == 1 {
@@ -3440,9 +3487,9 @@ impl Form {
 
     fn menu_view(&mut self) -> Option<MenuView> {
         let menu = self.menu.as_ref()?;
-        let (pick, app_menu) = (menu.pick, menu.app_menu);
+        let (pick, app_menu, mail_inbox) = (menu.pick, menu.app_menu, menu.mail_inbox);
         let (title, items) = self.menu_items();
-        Some(MenuView { pick: pick.min(items.len().saturating_sub(1)), title, items, app_menu })
+        Some(MenuView { pick: pick.min(items.len().saturating_sub(1)), title, items, app_menu, mail_inbox })
     }
 
     /// A line of the actions is carried out (Enter or a click). Pickers stay in the popover; anything else closes it.
@@ -3529,6 +3576,18 @@ impl Form {
             ActionId::Undo => Effect { focus: Some(self.home_pane()), ..self.undo_last(false) },
             ActionId::Redo => Effect { focus: Some(self.home_pane()), ..self.undo_last(true) },
             ActionId::Settings => Effect { settings: true, focus: Some(self.home_pane()), ..Effect::default() },
+            ActionId::Quit => Effect { quit: true, ..Effect::default() },
+            ActionId::MailInbox | ActionId::MailBack => {
+                self.reload_mail_proposals();
+                let mail_inbox = id == ActionId::MailInbox;
+                self.menu = Some(actions::Menu { app_menu: true, mail_inbox, pick: usize::from(mail_inbox && !self.mail_proposals.is_empty()), ..Default::default() });
+                Effect { focus: Some(Pane::Menu), ..Default::default() }
+            }
+            ActionId::MailProposal(index) => {
+                let mail_proposal = self.mail_proposals.get(index).map(|item| item.id.clone());
+                self.mail_proposals.clear();
+                Effect { mail_proposal, focus: Some(self.home_pane()), ..Default::default() }
+            },
             ActionId::Save => self.key(Key::Enter, Mods { ctrl: true, ..Mods::default() }),
             ActionId::SaveStay => self.key(Key::Enter, Mods { shift: true, ..Mods::default() }),
             ActionId::Priority => { self.v.priority = !self.v.priority; Effect { focus: Some(Pane::Entry), ..Effect::default() } }

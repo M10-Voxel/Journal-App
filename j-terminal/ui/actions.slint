@@ -426,7 +426,8 @@ export component ActionPopover inherits Rectangle {
         width: 0px; height: 0px;
         init => { self.focus(); }
         key-pressed(event) => {
-            if event.text == Key.Return || event.text == Key.Escape || event.text == Key.Backspace {
+            if event.text == Key.Return || event.text == Key.Escape || event.text == Key.Backspace
+                || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
                 root.menu-key(event.text == Key.Backspace ? Key.Escape : event.text, 0);
                 return accept;
             }

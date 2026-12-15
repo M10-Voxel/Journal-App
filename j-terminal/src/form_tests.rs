@@ -1887,3 +1887,28 @@ fn f6_goes_through_the_calendar_as_creating_does_and_ctrl_e_switches_to_creating
     let effect = t.form.browse_key(K::Escape, plain);
     assert!(t.form.browsing().is_none() && effect.focus != Some(Pane::Calendar));
 }
+
+
+#[test]
+fn the_footer_menu_quits_by_selection_or_enter() {
+    let mut t = test();
+    t.form.toggle_app_menu();
+    assert!(t.form.menu_choose(1).quit);
+    assert!(t.form.menu.is_none());
+
+    t.form.toggle_app_menu();
+    t.form.menu_key(Key::Down);
+    assert!(t.form.menu_key(Key::Enter).quit);
+    assert!(t.form.menu.is_none());
+}
+
+#[test]
+fn the_footer_menu_has_no_mail_accounts_and_quit_is_marked_as_closing() {
+    let mut t = test();
+    t.form.toggle_app_menu();
+    let items = t.form.menu_view().unwrap().items;
+    let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+    assert_eq!(ids, [crate::actions::Id::Settings, crate::actions::Id::Quit], "The accounts live in the settings; no mails, no inbox.");
+    assert!(items[1].danger, "Quit closes the app: it lights up red.");
+    assert!(!items[0].danger);
+}

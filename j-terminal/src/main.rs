@@ -30,6 +30,8 @@ mod notepad;
 mod notebook;
 mod note_markdown;
 mod mail_preview;
+mod mail_review;
+mod mail_accounts;
 mod note_images;
 mod link_preview;
 mod templates;
@@ -88,6 +90,7 @@ struct NotepadMedia {
 }
 
 struct App {
+    mail_review: Option<mail_review::Draft>,
     /// The tag editor, while open (a tag just made in a picker).
     tag_editor: Option<tag_edit::Editor>,
     floating_notes:std::collections::HashMap<String,FloatingBoardNote>,
@@ -108,6 +111,8 @@ struct App {
     settings_navigation: settings::Navigation,
     /// The sync page while the settings are open (the sign-in being typed, a question waiting for its second Enter).
     drive_ui: drive_settings::Ui,
+    /// The email page: the accounts and the one being edited.
+    mail_ui: mail_accounts::Ui,
     preferences_path: Option<PathBuf>,
     journal_language: texts::Language,
     restore_launcher: bool,
@@ -637,7 +642,13 @@ impl App {
         let [r, g, b] = prefs.nebula_color.unwrap_or(settings::NEBULA_DEFAULT_COLOR);
         theme.set_nebula_primary(slint::Color::from_rgb_u8(r, g, b));
         theme.set_nebula_custom_color([r, g, b] != settings::NEBULA_DEFAULT_COLOR);
-        theme.set_look(prefs.effective_look() as i32);
+        let look = prefs.effective_look();
+        theme.set_look(look as i32);
+        self.bar.global::<Palette>().set_color_scheme(if look == settings::Look::Journal {
+            slint::language::ColorScheme::Light
+        } else {
+            slint::language::ColorScheme::Dark
+        });
         if docked || prefs.info_bar.enabled { infobar::measure(prefs.info_bar, self.state.language); }
         infobar::edge::set_panel(infobar::Panel::Terminal, prefs.dock_slot, if docked { self.bar.get_content_width() } else { 0.0 });
         infobar::edge::watch(prefs.info_bar.mouse_edge && (docked || prefs.info_bar.enabled));
@@ -645,6 +656,7 @@ impl App {
 
     /// Text typed into a row's field in F1: an option of the terminal's own (`Field::Text`), else the sync page's.
     fn submit_settings_text(&mut self, id: &str, text: &str) -> String {
+        if id.starts_with("mail:") { return self.mail_submit(id, text); }
         let Some(key) = settings::Preferences::text_option(id) else { return self.drive_submit(id, text) };
         let mut next = self.state.preferences;
         if let Err(invalid) = next.change_text(key, text) { return texts::settings::tr(invalid, self.state.language).into(); }
@@ -724,6 +736,7 @@ impl App {
 
     /// Enter on a row of the sync page.
     fn drive_action(&mut self, id: &str) -> String {
+        if id.starts_with("mail:") { return self.mail_action(id); }
         let Some(drive) = drive::get() else { return String::new() };
         let error = drive_settings::act(drive, &mut self.drive_ui, id, self.state.language);
         if let Some(window) = &self.settings { self.draw_settings_rows(window); }
@@ -776,6 +789,11 @@ impl App {
                 }
                 Err(error) => { eprintln!("J-TerminaL: {}: {error}", texts::shortcut_labels(self.state.language).settings); return; }
             }
+        }
+        if self.settings.as_ref().is_some_and(|settings| !settings.window().is_visible()) {
+            // The email page shows the accounts as they are saved now.
+            self.mail_ui.status.clear();
+            self.refresh_mail_accounts(None);
         }
         let settings = self.settings.as_ref().unwrap();
         if !settings.window().is_visible() {
@@ -842,6 +860,9 @@ impl App {
         if location.page == settings::Page::Sync || !query.is_empty() {
             let status = drive::get().map(drive::Drive::status);
             rows.extend(drive_settings::rows(status.as_ref(), &self.drive_ui, &self.state.preferences, self.state.language, &query));
+        }
+        if location.page == settings::Page::Mail || !query.is_empty() {
+            rows.extend(mail_accounts::settings_rows(&self.mail_ui, self.state.language, &query));
         }
         window.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
         self.draw_period_settings(window, true);
@@ -1066,6 +1087,7 @@ impl App {
         self.bar.set_menu_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
         self.bar.set_menu_pick(menu.pick as i32);
         self.bar.set_app_menu(menu.app_menu);
+        self.bar.set_mail_inbox(menu.mail_inbox);
         self.bar.set_menu_open(true);
     }
 
@@ -1391,7 +1413,7 @@ impl App {
         if let Some((x, y, h)) = drawn.now { self.bar.set_cal_now_x(x); self.bar.set_cal_now_y(y); self.bar.set_cal_now_h(h); }
         self.bar.set_cal_has_caret(drawn.caret.is_some());
         if let Some((x, y, w, h)) = drawn.caret { self.bar.set_cal_caret_x(x); self.bar.set_cal_caret_y(y); self.bar.set_cal_caret_w(w); self.bar.set_cal_caret_h(h); }
-        let tickets = if theme.get_nebula() { self.state.nebula_tickets() } else { Vec::new() };
+        let tickets = if theme.get_nebula() && self.state.preferences.nebula_tickets { self.state.nebula_tickets() } else { Vec::new() };
         self.bar.set_cal_tickets(slint::ModelRc::from(tickets.as_slice()));
         self.bar.set_cal_ticks(drawn.ticks);
         self.bar.set_cal_bands(drawn.bands);
@@ -1613,7 +1635,7 @@ impl App {
     /// The effect of a repeated key (one held down): the same, but the drawing waits a moment and is done once for
     /// all repeats that came meanwhile.
     fn effect_repeated(&mut self, effect: form::Effect) {
-        let plain = effect.focus.is_none() && effect.board.is_none() && !effect.analysis && !effect.settings && !effect.hide && !effect.hide_soon && !effect.quit;
+        let plain = effect.focus.is_none() && effect.board.is_none() && !effect.analysis && !effect.settings && effect.mail_proposal.is_none() && !effect.hide && !effect.hide_soon && !effect.quit;
         self.effect_with(effect, plain);
     }
 
@@ -1663,6 +1685,7 @@ impl App {
         if effect.analysis { self.open_analysis(); }
         if let Some(id) = effect.edit_tag { self.open_tag_editor(&id); }
         if effect.settings { self.show_settings(); }
+        if let Some(id) = effect.mail_proposal { self.open_mail_review(id); }
         if effect.hide { hide_bar(&self.bar); }
         if effect.hide_soon {
             self.hide_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(450), || with_bar(|bar| hide_bar(bar)));
@@ -2312,12 +2335,20 @@ fn connect_settings(settings: &SettingsWindow) {
     settings.on_run_action(|id| APP.with(|app| {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.drive_action(&id).into())
     }));
+    settings.on_set_choice(|id, index| APP.with(|app| {
+        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.mail_choice(&id, index).into())
+    }));
     settings.on_submit_text(|id, text| APP.with(|app| {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.submit_settings_text(&id, &text).into())
     }));
 }
 
 fn connect(bar: &Bar) {
+    bar.on_mail_review_decide(|accepted, fields| with_app(|app| app.decide_mail(accepted, fields)));
+    bar.on_mail_review_preview(|fields| with_app(|app| app.preview_mail(fields)));
+    bar.on_mail_review_move(|days| with_app(|app| app.move_mail_date(days)));
+    bar.on_mail_review_close(|| with_app(App::close_mail_review));
+
     board_ui::connect(bar);
     analysis_ui::connect(bar);
     tag_editor_ui::connect(bar);
@@ -2357,6 +2388,12 @@ fn connect(bar: &Bar) {
         app.effect(effect);
     }));
     bar.on_cal_mouse(|button, kind, x, y, shift| with_app(|app| {
+        if app.mail_review.is_some() {
+            if button == 0 && kind == 0 {
+                if let Some(day) = app.state.mail_calendar_day(y) { app.set_mail_date(day); }
+            }
+            return;
+        }
         // Moving without a button only matters while marking.
         if kind == 1 && !app.state.marking() { return; }
         let effect = app.state.cal_mouse(button, kind, x, y, shift);
@@ -2699,6 +2736,14 @@ fn connect(bar: &Bar) {
 }
 
 fn main() {
+    let mut worker = std::env::args_os().skip(1);
+    if worker.next().as_deref() == Some(std::ffi::OsStr::new("--mail-ml-worker")) {
+        let status = worker.next().ok_or("Modellordner fehlt".to_owned()).and_then(|path| {
+            journal_core::mail_service::ml::worker(std::path::Path::new(&path))
+        });
+        if let Err(error) = status { eprintln!("{error}"); std::process::exit(1); }
+        return;
+    }
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(e) => { eprintln!("J-TerminaL: {e}"); std::process::exit(2); }
@@ -2888,6 +2933,9 @@ fn main() {
             let _ = slint::invoke_from_event_loop(move || with_app(|app| app.drive_changed(arrived)));
         });
     }
+    if let Ok(journal) = &opened {
+        mail_accounts::start(journal.vault.clone(), mail_accounts::model_dir(args.data.as_deref(), &journal.vault));
+    }
     let mut state = form::Form::new(opened.ok(), language);
     state.preferences = preferences;
     // The templates (`#Name`) beside J-TerminaL's settings; without a folder they live only while it runs.
@@ -2898,8 +2946,8 @@ fn main() {
     state.metrics = metrics(&bar);
     if let Some(width) = preferences.calendar_label_width { state.metrics.label_w = clamp_label_width(&bar, width as f32, preferences.week_numbers); }
     let (page, tag_window) = (bar.clone_strong(), bar.clone_strong());
-    APP.with(|app| *app.borrow_mut() = Some(App { apart: None, page, tag_window, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-        bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, preferences_path, journal_language, restore_launcher: false, state, notice,
+    APP.with(|app| *app.borrow_mut() = Some(App { mail_review: None, apart: None, page, tag_window, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+        bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, mail_ui: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
         hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
     with_app(|app| {
         app.bar.set_notepad_width(app.state.preferences.notepad_width.map_or(0.0, f32::from));
@@ -3062,8 +3110,8 @@ mod tests {
         connect(&bar);
         let mut state = form::Form::at(Some(journal), texts::Language::De, repeat::d("2026-11-18"), 800);
         state.metrics = metrics(&bar);
-        APP.with(|slot| *slot.borrow_mut() = Some(App { apart: None, page: bar.clone_strong(), tag_window: bar.clone_strong(), tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, preferences_path: None,
+        APP.with(|slot| *slot.borrow_mut() = Some(App { mail_review: None, apart: None, page: bar.clone_strong(), tag_window: bar.clone_strong(), tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, mail_ui: Default::default(), preferences_path: None,
             journal_language: texts::Language::De, restore_launcher: false, state, notice: None, hide_timer: slint::Timer::default(),
             bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
         let settings_open = || with_app_value(|app| app.settings.as_ref().is_some_and(|settings| settings.window().is_visible()));
@@ -4477,6 +4525,15 @@ mod tests {
         assert!(!bar.get_menu_open());
         settings().window().dispatch_event(WindowEvent::CloseRequested);
         assert!(!settings_open() && bar.window().is_visible());
+
+        open_footer_menu();
+        let quit = bar.get_menu_rows().row_data(1).expect("Quit below Settings");
+        assert_eq!(quit.label.as_str(), "Beenden");
+        assert_eq!(quit.caps.iter().map(|cap| cap.to_string()).collect::<Vec<_>>(), ["Strg", "Q"]);
+        send_key_combo(&bar, [K::DownArrow]);
+        assert_eq!(bar.get_menu_pick(), 1);
+        send_key_combo(&bar, [K::Escape]);
+        assert!(!bar.get_menu_open());
 
         // F1 → Aktivitäten and Tageswerte: the app's settings of the checklist and the day values.
         send_key_combo(&bar, [K::F1]);

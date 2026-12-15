@@ -1,6 +1,7 @@
 //! Every text J-TerminaL shows, German first with the English beside it. The language follows the Journal app's
 //! setting (`ui-language`); keywords typed into the line work in both languages regardless (docs/plan.md, 1.4).
 
+pub mod mail;
 pub mod settings;
 pub mod search;
 pub mod board;
@@ -754,6 +755,7 @@ pub struct ActionTexts {
     pub undo: &'static str,
     pub redo: &'static str,
     pub settings: &'static str,
+    pub quit: &'static str,
     pub save: &'static str,
     pub save_stay: &'static str,
     pub edit_save_stay: &'static str,
@@ -786,7 +788,7 @@ const ACTIONS_DE: ActionTexts = ActionTexts {
     actions: "Aktionen", search: "Aktionen suchen …", nothing: "Keine passende Aktion",
     section_entry: "Eintrag", section_general: "Allgemein", section_note: "Notiz",
     new_task: "Neue Aufgabe", new_event: "Neues Ereignis", new_note: "Neue Notiz", today: "Zu heute", notebook: "Notizblock öffnen",
-    undo: "Rückgängig", redo: "Wiederherstellen", settings: "Einstellungen",
+    undo: "Rückgängig", redo: "Wiederherstellen", settings: "Einstellungen", quit: "Beenden",
     save: "Erstellen", save_stay: "Erstellen und weiter", edit_save_stay: "Speichern und weiter", priority: "Wichtig", description: "Beschreibung", reminder: "Erinnerung", icon: "Symbol", discard: "Verwerfen",
     notes_new: "Neue Notiz", notes_edit: "Bearbeiten", notes_save: "Speichern", notes_preview: "Vorschau umschalten", notes_tag: "Tag zuweisen",
     notes_attachments: "Anhänge", notes_list: "Zettelliste", notes_close: "Schließen",
@@ -800,7 +802,7 @@ const ACTIONS_EN: ActionTexts = ActionTexts {
     actions: "Actions", search: "Search for actions …", nothing: "No matching action",
     section_entry: "Entry", section_general: "General", section_note: "Note",
     new_task: "New task", new_event: "New event", new_note: "New note", today: "Go to today", notebook: "Open the notebook",
-    undo: "Undo", redo: "Redo", settings: "Settings",
+    undo: "Undo", redo: "Redo", settings: "Settings", quit: "Quit",
     save: "Create", save_stay: "Create and continue", edit_save_stay: "Save and continue", priority: "Important", description: "Description", reminder: "Reminder", icon: "Icon", discard: "Discard",
     notes_new: "New note", notes_edit: "Edit", notes_save: "Save", notes_preview: "Toggle preview", notes_tag: "Assign a tag",
     notes_attachments: "Attachments", notes_list: "Note list", notes_close: "Close",

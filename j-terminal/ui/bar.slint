@@ -8,6 +8,9 @@ export { NotepadChoiceRow, NotepadMarkdownRow, NotepadTableRow, NotepadTool, Not
 import { Theme } from "theme.slint";
 export { Theme }
 import { Blot, Star } from "flourish.slint";
+import { MailReviewPane, MailReviewFields, MailReviewLabels } from "mail-review.slint";
+export { MailReviewFields, MailReviewLabels }
+export { Palette } from "std-widgets.slint";
 export { SettingsWindow, SettingsRow, SettingsLabels, SettingsCategory, PreferenceKey, RowControl, PickerColor } from "shortcuts.slint";
 import { Calendar, CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket } from "calendar.slint";
 export { CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket }
@@ -201,6 +204,21 @@ component GapField inherits Rectangle {
 }
 
 export component Bar inherits Window {
+    private property <bool> mail-pane-open: root.mail-review-open;
+    in property <bool> mail-review-open;
+    in property <MailReviewFields> mail-review-fields;
+    in property <MailReviewLabels> mail-review-labels;
+    in property <[string]> mail-review-tags;
+    in property <string> mail-review-subject;
+    in property <string> mail-review-sender;
+    in property <string> mail-review-evidence;
+    in property <styled-text> mail-review-message;
+    in property <string> mail-review-error;
+    callback mail-review-decide(bool, MailReviewFields);
+    callback mail-review-preview(MailReviewFields);
+    callback mail-review-move(int);
+    callback mail-review-close();
+
     in property <bool> glass;
     // Windows rounds the window and draws its outline (the journal look as a window): no rounding or outline of our own.
     in property <bool> dwm-frame;
@@ -520,6 +538,7 @@ export component Bar inherits Window {
     // The actions behind Strg+K.
     in property <bool> menu-open;
     in property <bool> app-menu;
+    in property <bool> mail-inbox;
     in property <string> menu-title;
     in property <[MenuRow]> menu-rows;
     in property <int> menu-pick;
@@ -617,14 +636,14 @@ export component Bar inherits Window {
     callback notepad-resized(length);
     property <length> notepad-space: root.notepad-wide || root.apart ? root.content-width
         : clamp(root.notepad-width > 0px ? root.notepad-width : Theme.form-width, Theme.form-width, root.content-width - Theme.notepad-calendar-min);
-    out property <length> form-space: root.stacked ? root.content-width : root.notepad-open ? root.notepad-space : root.docked ? Theme.dock-form-width : Theme.form-width;
+    out property <length> form-space: root.stacked ? root.content-width : root.notepad-open && !root.mail-review-open ? root.notepad-space : root.docked ? Theme.dock-form-width : Theme.form-width;
     // The calendar beside the left half (not while the notepad takes the whole window).
     property <bool> calendar-shown: root.stacked || root.form-space < root.content-width;
     property <length> stacked-height: min(root.screen-height, Theme.calendar-height * 2);
     property <length> preferred-pane-height: root.stacked
         ? max(root.day-pages && !root.notepad-open && !root.entry-open ? Theme.chart-min-pane : Theme.stacked-day-min-height, root.stacked-height * Theme.stacked-day-share)
         : root.docked ? Theme.dock-height : Theme.calendar-height;
-    property <length> natural-pane-height: max(layout.preferred-height, root.preferred-pane-height);
+    property <length> natural-pane-height: max(layout.preferred-height + Theme.footer-height, root.preferred-pane-height);
     // The notepad stays on the screen: a long note scrolls inside it. The list of notes keeps the window's height (it
     // scrolls inside and follows its cursor), so the window does not grow while going through the notes.
     property <length> pane-height: root.apart ? root.apart-height : root.docked && !root.notepad-open ? Theme.dock-height
@@ -824,12 +843,14 @@ export component Bar inherits Window {
     changed content-y => { root.dismiss-preview(); }
     x: 0px; y: 0px; width: root.width; height: root.stage-height;
     // Apart only the notepad is in it (it scrolls itself); the top line has to move the window.
-    interactive: !root.dragging-dial && !root.apart;
+    interactive: !root.dragging-dial && !root.apart
+        && (root.stacked || !root.mail-review-open);
     content-height: root.full-height;
     content-width: root.width;
     layout := VerticalLayout {
         x: 0px; y: 0px;
-        height: root.pane-height; width: root.form-space;
+        height: root.pane-height - Theme.footer-height; width: root.form-space;
+        visible: !root.mail-pane-open;
         spacing: 0px;
         // ----- The top line: the search and the day it shows, or the entry's title, flag and type -----
         Rectangle {
@@ -1556,15 +1577,16 @@ export component Bar inherits Window {
                         if row.kind == 7 && !root.chart-page: Rectangle {
                             property <int> columns: max(1, row.dial-columns);
                             for dial[i] in row.dials: Rectangle {
-                                x: mod(i, parent.columns) * (row.dial-cell + Theme.dial-spacing);
+                                x: Theme.pixel(mod(i, parent.columns) * (row.dial-cell + Theme.dial-spacing));
                                 y: floor(i / parent.columns) * row.dial-row;
                                 height: row.dial-row; width: row.dial-cell;
                                 border-radius: Theme.list-radius;
                                 background: dial.selected ? Theme.row-selection : transparent;
+                                // A square on whole pixels: its three sides equally long and equally thick.
                                 if Theme.nebula: Rectangle {
-                                    x: (parent.width - self.width) / 2; y: Theme.dial-top;
-                                    width: row.dial-size; height: row.dial-size;
-                                    property <length> stroke: Theme.meter-height;
+                                    x: Theme.pixel((parent.width - self.width) / 2); y: Theme.pixel(Theme.dial-top);
+                                    width: Theme.pixel(row.dial-size); height: self.width;
+                                    property <length> stroke: Math.max(Theme.hairline, Theme.pixel(Theme.meter-height));
                                     property <float> portion: dial-touch.pressed || dial.value != "–"
                                         ? clamp(((dial-touch.pressed ? dial-touch.preview : dial.raw) - dial.low) / max(1, dial.high - dial.low), 0, 1)
                                         : 0;
@@ -1572,12 +1594,12 @@ export component Bar inherits Window {
                                     Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.stroke; background: Theme.dial-track; }
                                     Rectangle { x: parent.width - parent.stroke; y: 0px; width: parent.stroke; height: parent.height; background: Theme.dial-track; }
                                     Rectangle { x: 0px; y: parent.height - self.height; width: parent.stroke;
-                                        height: dial-touch.pressed || dial.value != "–" ? max(parent.stroke, parent.height * min(1, parent.portion * 3)) : 0px;
+                                        height: dial-touch.pressed || dial.value != "–" ? max(parent.stroke, Theme.pixel(parent.height * min(1, parent.portion * 3))) : 0px;
                                         background: dial.color; }
-                                    Rectangle { x: 0px; y: 0px; width: parent.width * clamp(parent.portion * 3 - 1, 0, 1);
+                                    Rectangle { x: 0px; y: 0px; width: Theme.pixel(parent.width * clamp(parent.portion * 3 - 1, 0, 1));
                                         height: parent.stroke; background: dial.color; }
                                     Rectangle { x: parent.width - parent.stroke; y: 0px; width: parent.stroke;
-                                        height: parent.height * clamp(parent.portion * 3 - 2, 0, 1); background: dial.color; }
+                                        height: Theme.pixel(parent.height * clamp(parent.portion * 3 - 2, 0, 1)); background: dial.color; }
                                 }
                                 if Theme.journal: Rectangle {
                                     x: Theme.calendar-gap; y: Theme.dial-top + row.dial-size - self.height;
@@ -1642,25 +1664,26 @@ export component Bar inherits Window {
         }
         // Whatever is left: the footer stays at the bottom.
         Rectangle { vertical-stretch: 0.0001; min-height: 0px; }
-        Footer {
-            label: root.footer-label; date: root.footer-date;
-            turn-label: root.day-pages && root.footer-date ? root.turn-label : "";
-            chart-page: root.chart-page;
-            turn-icon: root.chart-page ? root.icon-back : root.icon-forward;
-            turn => { root.turn-day(!root.chart-page); }
-            menu-open: root.menu-open && root.app-menu; menu-label: root.footer-menu-label;
-            actions-open: (root.menu-open && !root.app-menu) || root.side-open;
-            menu => { root.app-menu-clicked(); }
-            toast: root.notice; toast-is-error: root.notice-is-error;
-            hints: root.footer-hints;
-            create-icons: root.footer-create-icons;
-            create(kind) => { root.footer-create(kind); }
-            success-icon: root.icon-success; error-icon: root.icon-error;
-            action(which) => { root.footer-action(which); }
-        }
+    }
+    Footer {
+        x: 0px; y: root.pane-height - Theme.footer-height; width: root.form-space;
+        label: root.footer-label; date: root.footer-date;
+        turn-label: root.day-pages && root.footer-date ? root.turn-label : "";
+        chart-page: root.chart-page;
+        turn-icon: root.chart-page ? root.icon-back : root.icon-forward;
+        turn => { root.turn-day(!root.chart-page); }
+        menu-open: root.menu-open && root.app-menu; menu-label: root.footer-menu-label;
+        actions-open: (root.menu-open && !root.app-menu) || root.side-open;
+        menu => { root.app-menu-clicked(); }
+        toast: root.notice; toast-is-error: root.notice-is-error;
+        hints: root.footer-hints;
+        create-icons: root.footer-create-icons;
+        create(kind) => { root.footer-create(kind); }
+        success-icon: root.icon-success; error-icon: root.icon-error;
+        action(which) => { root.footer-action(which); }
     }
     // Only the outgoing sheet is rasterized. The new page underneath stays live.
-    if root.turn-progress < 1 && root.day-pages && !root.entry-open && !root.notepad-open && !root.searching: Image {
+    if root.turn-progress < 1 && root.day-pages && !root.entry-open && !root.notepad-open && !root.searching && !root.mail-pane-open: Image {
         x: 0px; y: Theme.line-height + Theme.border-width; width: root.form-space; height: root.day-page-height;
         image-fit: fill;
         source: root.turn-frame(root.sheet, root.turn-progress, root.chart-page);
@@ -1668,7 +1691,7 @@ export component Bar inherits Window {
     // A template's title with gaps: its words, and each gap a field of its own (Tab goes on to the next).
     fill-line := Rectangle {
         x: root.title-x; y: 0px; width: root.title-width; height: Theme.line-height;
-        visible: root.filling && !root.notepad-open;
+        visible: root.filling && !root.notepad-open && !root.mail-pane-open;
         clip: true;
         // A long title moves to the left so the gap being written in stays in view.
         property <length> active-right: root.fill-active == 0 ? gap0.x + gap0.width : root.fill-active == 1 ? gap1.x + gap1.width : root.fill-active == 2 ? gap2.x + gap2.width : root.fill-active == 3 ? gap3.x + gap3.width : root.fill-active == 4 ? gap4.x + gap4.width : root.fill-active == 5 ? gap5.x + gap5.width : 0px;
@@ -1727,7 +1750,7 @@ export component Bar inherits Window {
         y: root.in-header ? 0px : Theme.line-height + Theme.border-width + Theme.gap / 2 + root.active-line * Theme.form-row-height;
         width: !root.editable ? Theme.idle-input-width : root.in-header ? root.title-width : root.cell-width(root.active-cell, root.active-multi) - Theme.field-inset * 2;
         height: root.in-header ? Theme.line-height : Theme.form-row-height;
-        visible: root.entry-open && !root.notepad-open && !root.filling;
+        visible: root.entry-open && !root.notepad-open && !root.filling && !root.mail-pane-open;
         opacity: root.editable ? 1 : 0;
         clip: true;
         if input.text == "" && root.editable: Text {
@@ -1804,6 +1827,16 @@ export component Bar inherits Window {
                 reject
             }
         }
+    }
+    if root.mail-review-open: MailReviewPane {
+        x: 0px; y: 0px; width: root.form-space; height: root.pane-height - Theme.footer-height;
+        compact: root.docked; labels: root.mail-review-labels; initial: root.mail-review-fields; tags: root.mail-review-tags;
+        subject: root.mail-review-subject; sender: root.mail-review-sender; evidence: root.mail-review-evidence;
+        message: root.mail-review-message; error: root.mail-review-error;
+        decide(accepted, fields) => { root.mail-review-decide(accepted, fields); }
+        preview(fields) => { root.mail-review-preview(fields); }
+        move-date(days) => { root.mail-review-move(days); }
+        close-review => { root.mail-review-close(); }
     }
     // The four types, listed under the type in the top line.
     if root.entry-open && root.type-list-open: Rectangle {
@@ -1911,7 +1944,7 @@ export component Bar inherits Window {
         }
         ActionPopover {
             small: root.docked;
-            width: min(root.menu-open && root.app-menu ? Theme.app-menu-width : root.docked ? Theme.menu-small-width : Theme.popover-width, root.form-space - Theme.gap * 2);
+            width: min(root.menu-open && root.app-menu ? (root.mail-inbox ? Theme.popover-width : Theme.app-menu-width) : root.docked ? Theme.menu-small-width : Theme.popover-width, root.form-space - Theme.gap * 2);
             x: root.menu-open && root.app-menu ? Theme.gap : root.form-space - self.width - Theme.gap;
             height: min(self.preferred-height, Theme.popover-max-height, parent.height - Theme.gap * 2);
             y: clamp(root.pane-height + page-scroll.content-y - Theme.footer-height - self.height - Theme.calendar-gap,

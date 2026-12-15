@@ -15,7 +15,8 @@ pub enum Id {
     Activity(ActivityAction),
     /// The chosen value of the day view (a rating, a scale) is taken away.
     ValueReset,
-    NewTask, NewEvent, NewNote, Today, Notebook, Undo, Redo, Settings,
+    NewTask, NewEvent, NewNote, Today, Notebook, Undo, Redo, Settings, Quit,
+    MailInbox, MailProposal(usize), MailBack,
     /// The entry form.
     Save, SaveStay, Priority, Repeat, Plan, Description, Reminder, Icon, Discard,
     /// A template being written (`/Vorlage Name`) is deleted.
@@ -64,6 +65,8 @@ impl Id {
             Id::Undo => "undo",
             Id::Redo => "redo",
             Id::Settings => "settings",
+            Id::Quit => "quit",
+            Id::MailInbox | Id::MailProposal(_) | Id::MailBack => return None,
             Id::Save => "form-save",
             Id::SaveStay => "form-save-stay",
             Id::Priority => "form-priority",
@@ -129,6 +132,7 @@ pub struct Menu {
     /// The value (rating, scale) it is about.
     pub value: Option<String>,
     pub app_menu: bool,
+    pub mail_inbox: bool,
 }
 
 /// The lines whose name (or value) has what is typed: names starting with it first, then words starting with it,

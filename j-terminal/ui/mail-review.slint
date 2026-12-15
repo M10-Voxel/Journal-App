@@ -1,0 +1,279 @@
+import { Theme } from "theme.slint";
+import { HoloFill, HoloScroll } from "holo.slint";
+import { KeyCaps } from "footer.slint";
+import { KeyFace } from "flourish.slint";
+import { JournalIcons } from "journal-icons.slint";
+
+export struct MailReviewLabels {
+    heading: string, title: string, date: string, start: string, end: string, tag: string,
+    visible: string, important: string, accept: string, reject: string, close: string, previous: string, next: string,
+    ctrl: string,
+}
+export struct MailReviewFields {
+    title: string, date: string, start: string, end: string, tag: int, visible: bool, important: bool,
+}
+
+component MailLabel inherits Text {
+    color: Theme.muted;
+    font-size: Theme.row-size;
+    vertical-alignment: center;
+}
+
+// An action of the pane, drawn as the footer's key hints: its name and its keys; a click does the same as the keys.
+component MailAction inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <[string]> caps;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback activated;
+    private property <bool> lit: root.enabled && touch.has-hover;
+    width: row.preferred-width; height: Theme.footer-hint-height;
+    border-radius: Theme.block-radius;
+    background: Theme.nebula || Theme.journal ? transparent : Theme.row-fill(false, root.lit, root.enabled && touch.pressed);
+    animate background { duration: Theme.hover-time; }
+    accessible-role: button; accessible-label: root.description != "" ? root.description : root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    if Theme.journal && root.lit: KeyFace { kind: root.primary ? 1 : 0; hovered: true; }
+    if Theme.nebula && root.lit: HoloFill { positive: root.primary; danger: root.danger; }
+    row := HorizontalLayout {
+        padding-left: Theme.footer-gap / 2; padding-right: Theme.footer-gap / 2; spacing: Theme.footer-gap;
+        if root.label != "": Text {
+            text: root.label; font-family: Theme.nebula ? Theme.write-font : Theme.ui-font; font-size: Theme.footer-size;
+            color: !root.enabled ? Theme.muted : Theme.nebula && root.lit ? Theme.nebula-ink
+                : root.danger ? Theme.error : root.primary || root.lit ? Theme.strong : Theme.muted;
+            font-weight: root.primary ? Theme.weight-medium : Theme.weight-normal; vertical-alignment: center;
+        }
+        KeyCaps { caps: root.caps; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: MouseCursor.default; clicked => { root.activated(); } }
+}
+
+// The bottom line of a pane, as the footer: a divider, the actions at the left and at the right.
+component MailFooter inherits Rectangle {
+    height: Theme.footer-height;
+    Rectangle { y: 0px; height: Theme.border-width; background: Theme.divider; }
+    HorizontalLayout {
+        spacing: Theme.footer-gap; alignment: stretch;
+        @children
+    }
+}
+
+// A choice among a few, drawn as the input fields: ←/→ (or ↑/↓, Space) step through it, a click steps on, a right
+// click back.
+component MailChoice inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback selected(int);
+    function step(by: int) {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.current-index = Math.mod(root.current-index + by + root.model.length, root.model.length);
+        root.selected(root.current-index);
+    }
+    forward-focus: keys;
+    min-height: Theme.compact-row-height; max-height: Theme.compact-row-height;
+    background: Theme.inset; border-color: keys.has-focus ? Theme.accent : Theme.edge;
+    border-width: Theme.border-width; border-radius: Theme.block-radius;
+    accessible-role: combobox; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-value: root.model[root.current-index];
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt { return reject; }
+            if event.text == Key.LeftArrow || event.text == Key.UpArrow { root.step(-1); return accept; }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow || event.text == " " { root.step(1); return accept; }
+            return reject;
+        }
+    }
+    Text {
+        x: Theme.gap; width: parent.width - 3 * Theme.gap - 2 * Theme.mail-choice-arrow; height: parent.height;
+        text: root.model[root.current-index]; color: root.enabled ? Theme.strong : Theme.muted;
+        font-size: Theme.row-size; vertical-alignment: center; overflow: elide;
+    }
+    Image {
+        x: parent.width - Theme.gap - 2 * Theme.mail-choice-arrow; y: (parent.height - self.height) / 2;
+        width: Theme.mail-choice-arrow; height: self.width; source: JournalIcons.left-icon;
+        colorize: keys.has-focus || touch.has-hover ? Theme.strong : Theme.muted;
+    }
+    Image {
+        x: parent.width - Theme.gap - Theme.mail-choice-arrow; y: (parent.height - self.height) / 2;
+        width: Theme.mail-choice-arrow; height: self.width; source: JournalIcons.right-icon;
+        colorize: keys.has-focus || touch.has-hover ? Theme.strong : Theme.muted;
+    }
+    touch := TouchArea {
+        enabled: root.enabled; mouse-cursor: MouseCursor.default;
+        pointer-event(event) => {
+            if event.kind != PointerEventKind.down { return; }
+            if event.button == PointerEventButton.left { keys.focus(); root.step(1); }
+            if event.button == PointerEventButton.right { keys.focus(); root.step(-1); }
+        }
+    }
+}
+
+// A yes or no, drawn as a small box with a tick: Space (or Enter) switches it, a click too.
+component MailCheck inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    callback toggled;
+    function flip() { root.checked = !root.checked; root.toggled(); }
+    forward-focus: keys;
+    min-height: Theme.compact-row-height;
+    accessible-role: checkbox; accessible-label: root.text;
+    accessible-checkable: true; accessible-checked: root.checked;
+    accessible-action-default => { root.flip(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt { return reject; }
+            if event.text == " " || event.text == Key.Return { root.flip(); return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.gap; alignment: start;
+        Rectangle {
+            width: Theme.mail-check-size; height: self.width; y: (parent.height - self.height) / 2;
+            border-radius: Theme.mail-check-radius; border-width: Theme.border-width;
+            border-color: keys.has-focus ? Theme.accent : Theme.edge;
+            background: root.checked && !Theme.nebula ? Theme.accent : Theme.inset;
+            clip: true;
+            if root.checked && Theme.nebula: HoloFill { positive: true; }
+            if root.checked: Path {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: Theme.mail-check-mark; height: self.width;
+                viewbox-width: 16; viewbox-height: 16; commands: "M 3 8.5 L 6.5 12 L 13 4.5";
+                stroke: Theme.nebula ? Theme.nebula-ink : Theme.background; stroke-width: Theme.mail-check-stroke;
+            }
+        }
+        Text {
+            text: root.text; font-size: Theme.row-size; vertical-alignment: center;
+            color: keys.has-focus || touch.has-hover ? Theme.strong : Theme.text;
+        }
+    }
+    touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { keys.focus(); root.flip(); } }
+}
+
+component MailInput inherits Rectangle {
+    in property <string> label;
+    in property <bool> secret;
+    in-out property <string> text <=> editor.text;
+    callback changed-text();
+    forward-focus: editor;
+    min-height: Theme.compact-row-height;
+    max-height: Theme.compact-row-height;
+    background: Theme.inset; border-color: editor.has-focus ? Theme.accent : Theme.edge;
+    border-width: Theme.border-width; border-radius: Theme.block-radius;
+    editor := TextInput {
+        x: Theme.gap; width: parent.width - 2 * self.x; height: parent.height;
+        single-line: true; input-type: root.secret ? InputType.password : InputType.text;
+        vertical-alignment: center; accessible-label: root.label;
+        color: Theme.strong; selection-background-color: Theme.selection; selection-foreground-color: Theme.strong;
+        font-size: Theme.row-size; edited => { root.changed-text(); }
+    }
+}
+
+export component MailReviewPane inherits Rectangle {
+    in property <MailReviewLabels> labels;
+    in-out property <MailReviewFields> initial;
+    in property <[string]> tags;
+    in property <string> subject;
+    in property <string> sender;
+    in property <string> evidence;
+    in property <styled-text> message;
+    in property <string> error;
+    in property <bool> compact;
+    callback decide(bool, MailReviewFields);
+    callback close-review();
+    callback preview(MailReviewFields);
+    callback move-date(int);
+    public function focus-title() { heading.focus(); }
+    function fields() -> MailReviewFields {
+        { title: heading.text, date: date.text, start: start-input.text, end: end-input.text,
+          tag: tag.current-index, visible: visible.checked, important: priority.checked }
+    }
+
+    background: Theme.background;
+
+    function choose(accepted: bool) { root.decide(accepted, root.fields()); }
+
+    FocusScope {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close-review(); return accept; }
+            if event.modifiers.alt && event.text == Key.LeftArrow { root.move-date(-1); return accept; }
+            if event.modifiers.alt && event.text == Key.RightArrow { root.move-date(1); return accept; }
+            if event.modifiers.control && event.modifiers.shift && event.text == Key.Return { root.choose(false); return accept; }
+            if event.modifiers.control && event.text == Key.Return { root.choose(true); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: root.compact ? Theme.gap : Theme.padding;
+            spacing: root.compact ? Theme.calendar-gap : Theme.gap;
+            Text { text: root.subject; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.search-size; overflow: elide; }
+            Text { text: root.sender; color: Theme.muted; font-size: Theme.row-size; overflow: elide; }
+            if root.evidence != "": Text {
+                text: root.evidence; color: Theme.accent; font-size: Theme.small-size;
+                overflow: elide; max-height: Theme.line-height;
+            }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                MailLabel { text: root.labels.title; }
+                heading := MailInput { text: root.initial.title; label: root.labels.title; changed-text => { root.preview(root.fields()); } }
+            }
+            MailLabel { text: root.labels.date; }
+            HorizontalLayout {
+                height: Theme.compact-row-height; spacing: Theme.gap;
+                date := MailInput { text: root.initial.date; label: root.labels.date; changed-text => { root.preview(root.fields()); } }
+                MailAction { description: root.labels.previous; caps: ["Alt", "←"]; y: (parent.height - self.height) / 2; activated => { root.move-date(-1); } }
+                MailAction { description: root.labels.next; caps: ["Alt", "→"]; y: (parent.height - self.height) / 2; activated => { root.move-date(1); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                VerticalLayout {
+                    MailLabel { text: root.labels.start; }
+                    start-input := MailInput { text: root.initial.start; label: root.labels.start; changed-text => { root.preview(root.fields()); } }
+                }
+                VerticalLayout {
+                    MailLabel { text: root.labels.end; }
+                    end-input := MailInput { text: root.initial.end; label: root.labels.end; changed-text => { root.preview(root.fields()); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                MailLabel { text: root.labels.tag; }
+                tag := MailChoice { label: root.labels.tag; model: root.tags; current-index: root.initial.tag; selected => { root.preview(root.fields()); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                visible := MailCheck { text: root.labels.visible; checked: root.initial.visible; toggled => { root.preview(root.fields()); } }
+                priority := MailCheck { text: root.labels.important; checked: root.initial.important; toggled => { root.preview(root.fields()); } }
+            }
+            Rectangle {
+                min-height: Theme.form-row-height; vertical-stretch: 1;
+                background: Theme.inset; border-width: Theme.border-width; border-color: Theme.edge;
+                HoloScroll {
+                    x: Theme.gap; y: Theme.gap;
+                    width: parent.width - 2 * self.x; height: parent.height - 2 * self.y;
+                    content-width: self.width; content-height: body.preferred-height;
+                    body := StyledText {
+                        x: 0px; y: 0px; width: parent.width; height: self.preferred-height;
+                        text: root.message; default-color: Theme.text; link-color: Theme.accent;
+                        default-font-family: Theme.ui-font; default-font-size: Theme.row-size;
+                    }
+                }
+            }
+            if root.error != "": Text { text: root.error; color: Theme.error; wrap: word-wrap; font-size: Theme.row-size; }
+            MailFooter {
+                Rectangle { horizontal-stretch: 1; }
+                MailAction { label: root.labels.close; caps: ["Esc"]; y: (parent.height - self.height) / 2; activated => { root.close-review(); } }
+                MailAction { label: root.labels.reject; caps: [root.labels.ctrl, "⇧", "↵"]; danger: true; y: (parent.height - self.height) / 2; activated => { root.choose(false); } }
+                MailAction { label: root.labels.accept; caps: [root.labels.ctrl, "↵"]; primary: true; y: (parent.height - self.height) / 2; activated => { root.choose(true); } }
+            }
+        }
+        init => { root.focus-title(); }
+    }
+}

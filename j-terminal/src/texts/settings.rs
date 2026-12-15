@@ -29,6 +29,7 @@ impl Page {
             Self::Activities => (["Aktivitäten", "Activities"], ["Deine tägliche Checkliste, wie in der Journal-App.", "Your daily checklist, as in the Journal app."], "activity"),
             Self::Values => (["Tageswerte", "Day values"], ["Tagesbewertung und eigene Werte wie Stress oder Schlaf.", "The daily rating and values of your own such as stress or sleep."], "gauge"),
             Self::Sync => (["Synchronisierung", "Sync"], ["Mit Google Drive zwischen deinen Geräten abgleichen, wie in der Journal-App.", "Sync between your devices through Google Drive, as in the Journal app."], "cloud-sync"),
+            Self::Mail => (["E-Mail", "Email"], super::mail::PAGE_DETAIL, "mail"),
         }
     }
 }
@@ -88,6 +89,9 @@ pub const GROUPS: &[Group] = &[
             choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"], ["Nebula", "Nebula"]] },
         OptionText { key: NebulaColor, title: ["Nebula-Primärfarbe", "Nebula primary color"],
             detail: ["Farbton und Helligkeit im Farbwähler einstellen oder einen Hex-Code eingeben.", "Choose the hue and brightness visually or enter a hex color."],
+            choices: &[] },
+        OptionText { key: Tickets, title: ["Tickets über dem Kalender", "Tickets above the calendar"],
+            detail: ["Die nächsten Termine und Mails als Tickets neben dem Monat.", "The next events and mails as tickets beside the month."],
             choices: &[] },
     ] },
     Group { page: Page::General, heading: ["Fenster", "Window"], options: &[

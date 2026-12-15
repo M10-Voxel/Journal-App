@@ -440,3 +440,29 @@ fn a_tag_of_the_tag_list_is_deleted_after_asking() {
     assert_eq!(t.side().unwrap().kind, 1);
     assert!(t.snapshot.tags.is_empty(), "The warm data learns it.");
 }
+
+#[test]
+fn an_entry_begun_on_an_earlier_day_is_changed_from_any_day_it_covers() {
+    let mut t = t();
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut first = t.day("2026-11-17");
+    first.entries.push(serde_json::from_value(serde_json::json!({
+        "id": id, "kind": "event", "text": "Prüfungsfrist", "done": false, "cancelled": false, "time": "00:00", "end": "72:00"
+    })).unwrap());
+    t.store.save(first).unwrap();
+    t.snapshot = Snapshot::load(&t.store, d("2026-11-19")).unwrap();
+    assert_eq!(t.entries(), ["Prüfungsfrist"], "Shown on the 19th, stored on the 17th.");
+    t.pane.cursor = Some(Item::Entry(id.clone()));
+    // Enter writes in it, on its first day.
+    assert_eq!(t.press(K::Enter).edit, Some("Prüfungsfrist".into()));
+    t.typed("Prüfungsanmeldefrist");
+    t.press(K::Escape);
+    assert_eq!(t.day("2026-11-17").entries[0].text, "Prüfungsanmeldefrist");
+    assert!(t.day("2026-11-19").entries.is_empty(), "Not copied to the day shown.");
+    // The symbol opens its actions; Space and the priority change it there too.
+    t.with(|pane, cx| pane.click(cx, Item::Entry(id.clone()), 1));
+    assert!(t.pane.side.is_some(), "Its actions open.");
+    t.pane.side = None;
+    t.with(|pane, cx| pane.click(cx, Item::Entry(id.clone()), 5));
+    assert!(t.day("2026-11-17").entries[0].priority, "The flag, too.");
+}

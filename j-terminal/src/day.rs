@@ -360,7 +360,18 @@ impl DayPane {
 
     fn items(&self, cx: &Ctx) -> Vec<Item> { self.plain_view(cx).items() }
 
-    fn entry(cx: &Ctx, id: &str) -> Option<journal_core::storage::Entry> { Self::load(cx)?.entries.into_iter().find(|entry| entry.id == id) }
+    /// The day an entry is stored on: the day shown, or (an entry over several days, begun earlier) its first day.
+    fn home(cx: &Ctx, id: &str) -> NaiveDate {
+        if Self::load(cx).is_some_and(|day| day.entries.iter().any(|entry| entry.id == id)) { return cx.date; }
+        cx.snapshot.as_ref()
+            .and_then(|snapshot| snapshot.days.iter().find(|(date, entries)| **date <= cx.date && entries.iter().any(|entry| entry.id == id)))
+            .map_or(cx.date, |(date, _)| *date)
+    }
+
+    /// An entry shown on the day, read from the day it is stored on.
+    fn entry(cx: &Ctx, id: &str) -> Option<journal_core::storage::Entry> {
+        cx.store.as_ref()?.load(&Self::home(cx, id).to_string()).ok()?.entries.into_iter().find(|entry| entry.id == id)
+    }
 
     fn tags(cx: &Ctx) -> Vec<journal_core::storage::Tag> { cx.snapshot.as_ref().map(|s| s.tags.clone()).unwrap_or_default() }
 
@@ -368,12 +379,23 @@ impl DayPane {
 
     /// Reads the day, changes it and saves it; the warm data learns the days touched.
     fn change(&mut self, cx: &mut Ctx, change: impl FnOnce(&mut Day, &[journal_core::storage::Tag]) -> Result<(), String>) -> Result<(), String> {
+        let date = cx.date;
+        self.change_at(cx, date, change)
+    }
+
+    /// Changes the day an entry is stored on (its first day, when it began before the day shown).
+    fn change_entry(&mut self, cx: &mut Ctx, id: &str, change: impl FnOnce(&mut Day, &[journal_core::storage::Tag]) -> Result<(), String>) -> Result<(), String> {
+        let date = Self::home(cx, id);
+        self.change_at(cx, date, change)
+    }
+
+    fn change_at(&mut self, cx: &mut Ctx, date: NaiveDate, change: impl FnOnce(&mut Day, &[journal_core::storage::Tag]) -> Result<(), String>) -> Result<(), String> {
         let tags = Self::tags(cx);
         let Some(store) = cx.store.as_deref_mut() else { return Err(texts(cx.language).read_only.into()) };
-        let mut day = store.load(&cx.date.to_string()).map_err(|e| e.to_string())?;
+        let mut day = store.load(&date.to_string()).map_err(|e| e.to_string())?;
         change(&mut day, &tags)?;
         let saved = store.save(day).map_err(|e| e.to_string())?;
-        let mut dates = vec![cx.date];
+        let mut dates = vec![date, cx.date];
         dates.extend(saved.touched.iter().filter_map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()));
         if let Some(snapshot) = cx.snapshot.as_deref_mut() { let _ = snapshot.reload_days(store, &dates); }
         Ok(())
@@ -438,7 +460,7 @@ impl DayPane {
         // Alt+Entf in the tag list deletes a tag (after asking), never the entry.
         let tag_list = matches!(&self.side, Some(Side { view: SideView::Tags | SideView::TagDelete { .. }, .. }));
         if self.side.is_some() && mods.alt && self.edit.is_none() && !(tag_list && key == K::Delete) {
-            if let Some(Side { view: SideView::Description, entry, .. }) = self.side.clone() { let text = self.side_text.clone(); let r = self.change(cx, |day, _| ops::set_description(day, &entry, &text)); if let Err(error) = r { self.message = Some((error, true)); } }
+            if let Some(Side { view: SideView::Description, entry, .. }) = self.side.clone() { let text = self.side_text.clone(); let r = self.change_entry(cx, &entry, |day, _| ops::set_description(day, &entry, &text)); if let Err(error) = r { self.message = Some((error, true)); } }
             if let Some(Side { view: SideView::ActivityNote, entry, .. }) = self.side.clone() { let _ = self.save_activity_note(cx, &entry); }
             self.side = None;
             return self.alt_key(cx, key, mods);
@@ -487,7 +509,7 @@ impl DayPane {
                 // Begun on an earlier day: it is changed there.
                 None => { self.message = Some((day_texts(cx.language).foreign.into(), false)); Out { focus: true, ..Out::default() } }
             },
-            (K::Space, Some(Item::Entry(id))) => { let r = self.change(cx, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
+            (K::Space, Some(Item::Entry(id))) => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
             (K::Delete | K::Backspace, Some(Item::Entry(id))) => self.delete(cx, &id),
             // A dial: ←/→ one step, digits set it, Entf takes it away.
             (K::Left | K::Right, Some(Item::Value(id))) => self.step_value(cx, &id, if key == K::Left { -1 } else { 1 }),
@@ -550,16 +572,16 @@ impl DayPane {
         let Some(entry) = Self::entry(cx, &id) else { self.message = Some((day_texts(cx.language).foreign.into(), false)); return Out { focus: true, ..Out::default() } };
         let tags = Self::tags(cx);
         match (key, lower, mods.shift) {
-            (K::Up | K::Down, _, _) => { let by = if key == K::Up { -1 } else { 1 }; let r = self.change(cx, |day, tags| if ops::move_by(day, tags, &id, by) { Ok(()) } else { Err(String::new()) }); if r.is_err() { return Out { focus: true, ..Out::default() } } self.report(Ok(())) }
+            (K::Up | K::Down, _, _) => { let by = if key == K::Up { -1 } else { 1 }; let r = self.change_entry(cx, &id, |day, tags| if ops::move_by(day, tags, &id, by) { Ok(()) } else { Err(String::new()) }); if r.is_err() { return Out { focus: true, ..Out::default() } } self.report(Ok(())) }
             (K::Enter, _, _) => self.open_side(cx, &id, SideView::Actions),
             (K::Delete, _, _) => self.delete(cx, &id),
-            (_, Some('e'), true) => { let r = self.change(cx, |day, tags| ops::set_kind(day, tags, &id, "event")); self.report(r) }
-            (_, Some('a'), true) => { let r = self.change(cx, |day, tags| ops::set_kind(day, tags, &id, "task")); self.report(r) }
-            (_, Some('n'), true) => { let r = self.change(cx, |day, tags| ops::set_kind(day, tags, &id, "note")); self.report(r) }
-            (_, Some('d'), false) => { let r = self.change(cx, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
-            (_, Some('x'), false) => { let r = self.change(cx, |day, _| ops::toggle_status(day, &id, true)); self.report(r) }
-            (_, Some('p'), false) => { let r = self.change(cx, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
-            (_, Some('m'), false) => { let r = self.change(cx, |day, _| ops::plan_tomorrow(day, &id)); self.report(r) }
+            (_, Some('e'), true) => { let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, "event")); self.report(r) }
+            (_, Some('a'), true) => { let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, "task")); self.report(r) }
+            (_, Some('n'), true) => { let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, "note")); self.report(r) }
+            (_, Some('d'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
+            (_, Some('x'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, true)); self.report(r) }
+            (_, Some('p'), false) => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
+            (_, Some('m'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::plan_tomorrow(day, &id)); self.report(r) }
             // On a trace Alt+T goes to where it went.
             (_, Some('t'), false) if entry.plan.is_some() => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
             (_, Some('t'), false) => self.open_plan(cx, &id),
@@ -575,7 +597,7 @@ impl DayPane {
     fn delete(&mut self, cx: &mut Ctx, id: &str) -> Out {
         if Self::entry(cx, id).is_none() { self.message = Some((day_texts(cx.language).foreign.into(), false)); return Out { focus: true, ..Out::default() }; }
         let Some(store) = cx.store.as_deref() else { return self.report(Err(texts(cx.language).read_only.into())); };
-        let mut scopes = match delete_scopes(store, id, cx.date, cx.language) {
+        let mut scopes = match delete_scopes(store, id, Self::home(cx, id), cx.language) {
             Ok(scopes) => scopes,
             Err(error) => return self.report(Err(error)),
         };
@@ -688,7 +710,7 @@ impl DayPane {
             }
             EditTarget::Title => { self.change(cx, |day, _| { ops::set_title(day, &text); Ok(()) })?; self.cursor = Some(Item::Title); Ok(None) }
             EditTarget::Entry(id) => {
-                if Self::entry(cx, &id).is_some_and(|e| e.text != text) { self.change(cx, |day, _| ops::set_text(day, &id, &text))?; }
+                if Self::entry(cx, &id).is_some_and(|e| e.text != text) { self.change_entry(cx, &id, |day, _| ops::set_text(day, &id, &text))?; }
                 self.cursor = Some(Item::Entry(id.clone()));
                 Ok(Some(id))
             }
@@ -1031,7 +1053,7 @@ impl DayPane {
             // The symbol or a right click: its actions (Strg+K for this entry).
             (Item::Entry(id), 1 | 4) => self.open_side(cx, &id, SideView::Actions),
             // The flag at the right of the line.
-            (Item::Entry(id), 5) if Self::entry(cx, &id).is_some() => { let r = self.change(cx, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
+            (Item::Entry(id), 5) if Self::entry(cx, &id).is_some() => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
             (Item::Entry(id), _) if Self::entry(cx, &id).is_some() => { self.side = None; self.start_edit(cx, EditTarget::Entry(id)) }
             (Item::Note, _) => self.start_edit(cx, EditTarget::Note),
             (Item::PeriodEntry(id), 1) => { let key = Self::period_key(cx); let r = self.change_period(cx, |data| ops::toggle_period_done(data, &key, &id)); self.report(r) }
@@ -1201,7 +1223,7 @@ impl DayPane {
         // Backspace is a step back too (the description is written, there it deletes).
         let key = if key == K::Backspace && side.view != SideView::Description { K::Escape } else { key };
         if key == K::Escape {
-            if side.view == SideView::Description { let text = self.side_text.clone(); let r = self.change(cx, |day, _| ops::set_description(day, &id, &text)); let out = self.report(r); self.back(); return out; }
+            if side.view == SideView::Description { let text = self.side_text.clone(); let r = self.change_entry(cx, &id, |day, _| ops::set_description(day, &id, &text)); let out = self.report(r); self.back(); return out; }
             return self.back();
         }
         let count = |n: usize| n.max(1);
@@ -1221,9 +1243,9 @@ impl DayPane {
                     K::Left | K::Right => {
                         let by = if key == K::Left { -1 } else { 1 };
                         match actions.get(side.pick) {
-                            Some(Action::Kind) => { let at = ops::KINDS.iter().position(|k| *k == entry.kind).unwrap_or(1) as i32; let next = ops::KINDS[(at + by).rem_euclid(3) as usize]; let r = self.change(cx, |day, tags| ops::set_kind(day, tags, &id, next)); self.report(r) }
-                            Some(Action::Status) => { let r = self.change(cx, |day, _| { let e = day.entries.iter_mut().find(|e| e.id == id).ok_or("")?; let at = if e.done { 1 } else if e.cancelled { 2 } else { 0 }; let next = (at + by).rem_euclid(3); e.done = next == 1; e.cancelled = next == 2; Ok(()) }); self.report(r) }
-                            Some(Action::Priority) => { let r = self.change(cx, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
+                            Some(Action::Kind) => { let at = ops::KINDS.iter().position(|k| *k == entry.kind).unwrap_or(1) as i32; let next = ops::KINDS[(at + by).rem_euclid(3) as usize]; let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, next)); self.report(r) }
+                            Some(Action::Status) => { let r = self.change_entry(cx, &id, |day, _| { let e = day.entries.iter_mut().find(|e| e.id == id).ok_or("")?; let at = if e.done { 1 } else if e.cancelled { 2 } else { 0 }; let next = (at + by).rem_euclid(3); e.done = next == 1; e.cancelled = next == 2; Ok(()) }); self.report(r) }
+                            Some(Action::Priority) => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
                             _ => Out { focus: true, ..Out::default() },
                         }
                     }
@@ -1260,7 +1282,7 @@ impl DayPane {
                     K::Up => self.set_pick(pick(-(ICON_COLUMNS as i32), found)),
                     K::Down => self.set_pick(pick(ICON_COLUMNS as i32, found)),
                     K::Enter => self.choose(cx, side.pick),
-                    K::Delete if mods.ctrl => { let r = self.change(cx, |day, _| ops::set_icon(day, &id, None)); let out = self.report(r); self.side = None; out }
+                    K::Delete if mods.ctrl => { let r = self.change_entry(cx, &id, |day, _| ops::set_icon(day, &id, None)); let out = self.report(r); self.side = None; out }
                     _ => Out::default(),
                 }
             }
@@ -1281,8 +1303,8 @@ impl DayPane {
                         let parsed = parse_clock(&typed);
                         if typed.len() >= 4 { set(self, parsed.or(Some(value)), true, String::new()) } else { set(self, parsed.or(Some(value)), typed.len() > 2, typed) }
                     }
-                    K::Delete => { let r = self.change(cx, |day, _| ops::set_time(day, &id, None)); let out = self.report(r); self.side = None; out }
-                    K::Enter => { let r = self.change(cx, |day, _| ops::set_time(day, &id, Some(value))); let out = self.report(r); self.side = None; out }
+                    K::Delete => { let r = self.change_entry(cx, &id, |day, _| ops::set_time(day, &id, None)); let out = self.report(r); self.side = None; out }
+                    K::Enter => { let r = self.change_entry(cx, &id, |day, _| ops::set_time(day, &id, Some(value))); let out = self.report(r); self.side = None; out }
                     _ => Out { focus: true, ..Out::default() },
                 }
             }
@@ -1310,15 +1332,15 @@ impl DayPane {
     pub fn act(&mut self, cx: &mut Ctx, entry: &journal_core::storage::Entry, action: Action) -> Out {
         let id = entry.id.clone();
         match action {
-            Action::Status => { let r = self.change(cx, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
-            Action::Kind => { let at = ops::KINDS.iter().position(|k| *k == entry.kind).unwrap_or(1); let next = ops::KINDS[(at + 1) % 3]; let r = self.change(cx, |day, tags| ops::set_kind(day, tags, &id, next)); self.report(r) }
-            Action::Priority => { let r = self.change(cx, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
+            Action::Status => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
+            Action::Kind => { let at = ops::KINDS.iter().position(|k| *k == entry.kind).unwrap_or(1); let next = ops::KINDS[(at + 1) % 3]; let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, next)); self.report(r) }
+            Action::Priority => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
             Action::Tag => self.open_side(cx, &id, SideView::Tags),
             Action::Time => self.open_side(cx, &id, SideView::Time { minutes: entry.time.as_deref().and_then(ops::minutes), on_minutes: false, typed: String::new() }),
             Action::Reminder => self.open_side(cx, &id, SideView::Reminders),
             Action::Icon => self.open_side(cx, &id, SideView::Icons),
             Action::Description => self.open_side(cx, &id, SideView::Description),
-            Action::Tomorrow => { let r = self.change(cx, |day, _| ops::plan_tomorrow(day, &id)); let out = self.report(r); self.side = None; out }
+            Action::Tomorrow => { let r = self.change_entry(cx, &id, |day, _| ops::plan_tomorrow(day, &id)); let out = self.report(r); self.side = None; out }
             Action::Plan => self.open_plan(cx, &id),
             Action::Jump => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
             Action::Delete => self.delete(cx, &id),
@@ -1347,7 +1369,7 @@ impl DayPane {
                 let choices = self.tag_choices(cx);
                 if index == choices.len() {
                     let Some(name) = self.new_tag(cx) else { return Out::default() };
-                    let made = Self::make_tag(cx, &name).and_then(|tag| { let tag_id = tag.id.clone(); self.change(cx, |day, tags| ops::set_tag(day, tags, &id, Some(tag_id)))?; Ok(tag.id) });
+                    let made = Self::make_tag(cx, &name).and_then(|tag| { let tag_id = tag.id.clone(); self.change_entry(cx, &id, |day, tags| ops::set_tag(day, tags, &id, Some(tag_id)))?; Ok(tag.id) });
                     return match made {
                         Ok(tag) => { let out = self.report(Ok(())); self.side = None; Out { edit_tag: Some(tag), ..out } }
                         Err(error) => self.report(Err(error)),
@@ -1355,9 +1377,9 @@ impl DayPane {
                 }
                 let Some(choice) = choices.get(index).cloned() else { return Out::default() };
                 let tag = choice.map(|t| t.id);
-                self.change(cx, |day, tags| ops::set_tag(day, tags, &id, tag))
+                self.change_entry(cx, &id, |day, tags| ops::set_tag(day, tags, &id, tag))
             }
-            SideView::Reminders => { let before = REMINDERS.get(index).copied().flatten(); self.change(cx, |day, _| ops::set_reminder(day, &id, before)) }
+            SideView::Reminders => { let before = REMINDERS.get(index).copied().flatten(); self.change_entry(cx, &id, |day, _| ops::set_reminder(day, &id, before)) }
             SideView::Icons => {
                 let found = self.icons_found();
                 if index >= found.len() {
@@ -1367,7 +1389,7 @@ impl DayPane {
                     return self.set_pick(index);
                 }
                 let icon = found.get(index).map(|s| s.to_string());
-                self.change(cx, |day, _| ops::set_icon(day, &id, icon))
+                self.change_entry(cx, &id, |day, _| ops::set_icon(day, &id, icon))
             }
             SideView::Actions => { let Some(entry) = Self::entry(cx, &id) else { return Out::default() }; let actions = Self::actions(&entry); self.set_pick(index); return match actions.get(index) { Some(action) => self.act(cx, &entry, *action), None => Out::default() } }
             _ => return Out::default(),
@@ -1390,7 +1412,7 @@ impl DayPane {
         let Some(Side { entry, view: SideView::Plan { cursor, picked }, .. }) = self.side.clone() else { return Out::default() };
         let dates = cursor.targets(cx.date, &picked);
         if dates.is_empty() { return Out { focus: true, ..Out::default() }; }
-        let r = self.change(cx, |day, _| ops::plan(day, &entry, &dates, "days"));
+        let r = self.change_entry(cx, &entry, |day, _| ops::plan(day, &entry, &dates, "days"));
         let out = self.report(r);
         self.side = None;
         out

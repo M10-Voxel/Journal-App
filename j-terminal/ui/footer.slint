@@ -182,6 +182,7 @@ export component Footer inherits Rectangle {
             }
         }
         if root.create-icons.length > 0: HorizontalLayout {
+            width: Theme.pixel-up(self.preferred-width);
             spacing: Theme.footer-create-spacing;
             for icon[i] in root.create-icons: Rectangle {
                 width: Theme.footer-hint-height; height: self.width; y: (parent.height - self.height) / 2;
@@ -195,9 +196,10 @@ export component Footer inherits Rectangle {
         }
         for hint[i] in root.hints: HorizontalLayout {
             spacing: Theme.footer-gap;
-            if i > 0 || root.create-icons.length > 0: Rectangle { width: Theme.border-width; height: Theme.keycap-height - 4px; y: (parent.height - self.height) / 2; background: Theme.divider; }
+            // A hairline on whole pixels: every divider equally thin (the widths before it are whole pixels too).
+            if i > 0 || root.create-icons.length > 0: Rectangle { width: Theme.hairline; height: Theme.keycap-height - 4px; y: (parent.height - self.height) / 2; background: Theme.divider; }
             Rectangle {
-                width: hint-row.preferred-width;
+                width: Theme.pixel-up(hint-row.preferred-width);
                 height: Theme.footer-hint-height;
                 y: (parent.height - self.height) / 2;
                 border-radius: Theme.block-radius;

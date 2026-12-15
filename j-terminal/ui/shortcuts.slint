@@ -73,6 +73,8 @@ export component SettingsWindow inherits Window {
     // The sync page: a row done with Enter, and the text typed into a row's field (the error, or "" when taken).
     callback run-action(string) -> string;
     callback submit-text(string, string) -> string;
+    // A choice or a switch that is no preference (the email page): by its row's id.
+    callback set-choice(string, int) -> string;
     // The row whose field is open for typing (-1: none).
     pure callback parse-picker-color(string) -> PickerColor;
     pure callback picker-hex(float, float, float) -> string;
@@ -112,10 +114,14 @@ export component SettingsWindow inherits Window {
     function steps-choices(row: SettingsRow) -> bool {
         return row.control == RowControl.choice || row.control == RowControl.segmented || row.control == RowControl.cards;
     }
+    // A choice taken: an option of the profile by its key, a row that is none (the email page) by its id.
+    function pick(row: SettingsRow, index: int) -> string {
+        return row.preference == PreferenceKey.none ? root.set-choice(row.id, index) : root.set-preference(row.preference, index);
+    }
     function step-choice(index: int, step: int) {
         let row = root.rows[index];
         if row.choices.length == 0 { return; }
-        root.error = root.set-preference(row.preference, Math.mod(row.index + step + row.choices.length, row.choices.length));
+        root.error = root.pick(row, Math.mod(row.index + step + row.choices.length, row.choices.length));
     }
     function step-amount(index: int, step: int) {
         let row = root.rows[index];
@@ -201,6 +207,8 @@ export component SettingsWindow inherits Window {
         if row.disabled { search.focus(); return; }
         if (row.control == RowControl.toggle || row.control == RowControl.check) && row.preference == PreferenceKey.feature {
             root.error = root.set-feature(row.id, row.index == 0);
+        } else if (row.control == RowControl.toggle || row.control == RowControl.check) && row.preference == PreferenceKey.none {
+            root.error = root.run-action(row.id);
         } else if row.control == RowControl.toggle {
             root.error = root.set-preference(row.preference, 1 - row.index);
         } else if row.control == RowControl.choice {
@@ -217,7 +225,8 @@ export component SettingsWindow inherits Window {
         } else if row.control == RowControl.text {
             root.entry-row = index;
             root.picker-part = 0;
-            entry-input.text = root.entry-is-color ? row.value : "";
+            // What it holds now, to change (a hidden one starts empty).
+            entry-input.text = root.entry-is-color || !row.secret ? row.value : "";
             if root.entry-is-color { root.picker = root.parse-picker-color(row.value); }
             entry-input.focus();
             entry-input.select-all();
@@ -229,9 +238,9 @@ export component SettingsWindow inherits Window {
     }
     function choose(index: int) {
         if root.choice-row < 0 { return; }
-        let key = root.rows[root.choice-row].preference;
+        let row = root.rows[root.choice-row];
         root.choice-row = -1;
-        root.error = root.set-preference(key, index);
+        root.error = root.pick(row, index);
         search.focus();
     }
     function tab-area(reverse: bool) {
@@ -596,7 +605,7 @@ export component SettingsWindow inherits Window {
                         select => { root.keyboard-focus = false; root.select-row(i); }
                         choose(c) => {
                             root.keyboard-focus = false; root.select-row(i);
-                            root.error = root.set-preference(row.preference, c);
+                            root.error = root.pick(row, c);
                         }
                         choose-unit(u) => {
                             root.keyboard-focus = false; root.select-row(i);

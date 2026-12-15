@@ -43,6 +43,11 @@ export global Theme {
     // 125 %, 150 %, 175 % or 200 % alike, never stretched by a fraction of a pixel.
     in-out property <float> pixel-scale: 1;
     pure function crisp(size: length) -> length { Math.max(1, Math.round(size / 1px * pixel-scale)) * 1px / pixel-scale }
+    // A length or a place on whole physical pixels (rounded, or up), so that thin lines are drawn sharp and all alike.
+    public pure function pixel(size: length) -> length { Math.round(size / 1px * pixel-scale) * 1px / pixel-scale }
+    public pure function pixel-up(size: length) -> length { Math.ceil(size / 1px * pixel-scale) * 1px / pixel-scale }
+    // One physical pixel: the thinnest line there is.
+    out property <length> hairline: 1px / pixel-scale;
 
     // ── The design (see above): set by the program for the terminal's window, 0 everywhere else ──
     in-out property <int> look: 0;
@@ -690,7 +695,7 @@ export global Theme {
     out property <length> preview-tail: 10px;
     out property <length> preview-pin: 5px;
     out property <duration> preview-crossing-time: 180ms;
-    out property <length> app-menu-width: 180px;
+    out property <length> app-menu-width: 240px;
     out property <length> popover-max-height: 390px;
     out property <length> popover-radius: nebula ? 0px : 12px;
     out property <length> popover-padding: 6px;
@@ -702,6 +707,12 @@ export global Theme {
     out property <length> popover-compact-width: 240px;
     out property <length> popover-compact-max-height: 320px;
     out property <length> compact-row-height: 28px;
+    // The mail panes' own choice and check box: the box, its tick and the arrows of a choice.
+    out property <length> mail-check-size: 16px;
+    out property <length> mail-check-mark: 12px;
+    out property <length> mail-check-stroke: 2px;
+    out property <length> mail-check-radius: nebula ? 0px : 4px;
+    out property <length> mail-choice-arrow: 12px;
     out property <length> compact-search-height: 32px;
     // The tag editor (a tag just made): the Journal app's colour picker and an icon grid, in a card over the window.
     out property <length> tag-editor-spacing: 8px;

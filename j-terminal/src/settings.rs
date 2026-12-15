@@ -55,6 +55,13 @@ pub enum Field<'a> {
 const SEGMENTS: usize = 3;
 const SEGMENT_CHARS: usize = 32;
 
+/// How a row of choices without notes is shown: a few short ones side by side (segments), the rest as a list that
+/// opens. Also for the rows of pages of their own (the email page).
+pub fn choice_control(choices: &[&str]) -> RowControl {
+    let short = choices.len() <= SEGMENTS && choices.iter().map(|choice| choice.chars().count()).sum::<usize>() <= SEGMENT_CHARS;
+    if short { RowControl::Segmented } else { RowControl::Choice }
+}
+
 /// `#RRGGBB` (or without `#`) as its red, green and blue.
 pub fn rgb_of(hex: &str) -> Option<[u8; 3]> {
     let hex = hex.trim();
@@ -148,6 +155,8 @@ pub struct Preferences {
     /// F1 → Allgemein → Aussehen: the window's design.
     pub look: Look,
     pub nebula_color: Option<[u8; 3]>,
+    /// Nebula: the tickets of the next events above the calendar.
+    pub nebula_tickets: bool,
 }
 
 impl Default for Preferences {
@@ -159,7 +168,7 @@ impl Default for Preferences {
             features: crate::features::Features::default(), features_set: false,
             sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
             info_bar: crate::infobar::Prefs::default(), style: TerminalStyle::Window, dock_slot: crate::infobar::Slot::Center,
-            look: Look::Raycast, nebula_color: None }
+            look: Look::Raycast, nebula_color: None, nebula_tickets: true }
     }
 }
 
@@ -217,6 +226,7 @@ impl Preferences {
             K::WindowPosition => Switch(&mut self.center_window),
             K::Look => Choice(&mut self.look),
             K::NebulaColor => Text { id: NEBULA_COLOR_ROW, show: Self::nebula_hex, take: Self::set_nebula_color, invalid: copy::NEBULA_COLOR_ERROR, color: true },
+            K::Tickets => Switch(&mut self.nebula_tickets),
             K::Language => Choice(&mut self.language),
             K::Orientation => Choice(&mut self.orientation),
             K::DayPages => Switch(&mut self.day_pages),
@@ -252,7 +262,7 @@ impl Preferences {
             // Where it docks only while it docks; the window's position and look only as a window.
             K::DockSlot => self.style == TerminalStyle::Docked,
             K::WindowPosition | K::Look => self.style != TerminalStyle::Docked,
-            K::NebulaColor => self.effective_look() == Look::Nebula,
+            K::NebulaColor | K::Tickets => self.effective_look() == Look::Nebula,
             _ => true,
         }
     }
@@ -337,8 +347,7 @@ impl Preferences {
             }
             Some(Field::Switch(_)) if choices.is_empty() => SettingsRow { control: RowControl::Toggle, ..row },
             _ => {
-                let short = choices.len() <= SEGMENTS && choices.iter().map(|choice| choice.chars().count()).sum::<usize>() <= SEGMENT_CHARS;
-                let control = if !notes.is_empty() { RowControl::Cards } else if short { RowControl::Segmented } else { RowControl::Choice };
+                let control = if !notes.is_empty() { RowControl::Cards } else { choice_control(choices) };
                 SettingsRow { control, value: choices.get(index as usize).copied().unwrap_or_default().into(), choices: names,
                     notes: crate::strings(notes.iter().map(|note| note.to_string())), ..row }
             }
@@ -359,8 +368,8 @@ pub fn write_json(path: &Path, values: &impl Serialize) -> io::Result<()> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, InfoBar, Activities, Values, Sync }
-const PAGES: [Page; 10] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::InfoBar, Page::Activities, Page::Values, Page::Sync];
+pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, InfoBar, Activities, Values, Sync, Mail }
+const PAGES: [Page; 11] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::InfoBar, Page::Activities, Page::Values, Page::Sync, Page::Mail];
 
 impl Page {
     /// The page of the period data it shows (its own panel instead of options).
@@ -452,7 +461,7 @@ pub fn matches(query: &str, words: &str) -> bool {
 
 /// The heading over a group: searching, it also names its page ("Allgemein · Darstellung"), as the results come from
 /// all pages.
-fn found_heading(searching: bool, page: &str, heading: &str) -> slint::SharedString {
+pub fn found_heading(searching: bool, page: &str, heading: &str) -> slint::SharedString {
     match (searching, heading.is_empty()) {
         (false, _) => heading.into(),
         (true, true) => page.into(),
@@ -671,6 +680,22 @@ mod tests {
         let general = rows(&Location::default(), &Preferences::default(), &bindings, Language::De);
         let headings: Vec<_> = general.iter().filter(|row| !row.heading.is_empty()).map(|row| row.heading.as_str()).collect();
         assert_eq!(headings, ["Design", "Fenster", "Darstellung", "Öffnen"]);
+    }
+
+    #[test]
+    fn the_nebula_tickets_can_be_switched_off() {
+        let location = Location { page: Page::General, query: String::new() };
+        let mut prefs = Preferences::default();
+        let bindings = shortcuts::Bindings::default();
+        assert!(!rows(&location, &prefs, &bindings, Language::De).iter().any(|row| row.preference == PreferenceKey::Tickets), "Only in Nebula.");
+        prefs.look = Look::Nebula;
+        let shown = rows(&location, &prefs, &bindings, Language::De);
+        let at = shown.iter().position(|row| row.preference == PreferenceKey::Tickets).unwrap();
+        assert_eq!(shown[at - 1].id, NEBULA_COLOR_ROW, "Beside the Nebula colour.");
+        assert_eq!((shown[at].control, shown[at].index), (RowControl::Toggle, 1));
+        assert!(prefs.change(PreferenceKey::Tickets, 0).is_some() && !prefs.nebula_tickets);
+        let found = rows(&Location { page: Page::Keyboard, query: "Tickets".into() }, &prefs, &bindings, Language::De);
+        assert!(found.iter().any(|row| row.preference == PreferenceKey::Tickets && row.starts_group && row.index == 0));
     }
 
     #[test]
