@@ -268,7 +268,19 @@ const bootstrap = `
       }
       return;
     }
-    if (command === 'mail_resolve') { if(payload.manual){mail.learning??={accepted:0,rejected:0};mail.learning[payload.accepted?'accepted':'rejected']+=mail.candidates.filter(c=>payload.ids.includes(c.id)).length;} mail.candidates = mail.candidates.filter(c => !payload.ids.includes(c.id)); mailChanged(); return; }
+    if (command === 'mail_decide') return (async () => {
+      const item = mail.candidates.find(candidate => candidate.id === payload.id);
+      if (!item || (!payload.manual && !item.automatic)) return null;
+      const touched = payload.edited ? await window.__TAURI_INTERNALS__.invoke('import_calendar',{entries:[payload.edited]}) : [];
+      if (payload.manual) {
+        mail.learning ??= {accepted:0,rejected:0};
+        ++mail.learning[payload.edited ? 'accepted' : 'rejected'];
+      }
+      mail.candidates = mail.candidates.filter(candidate => candidate.id !== item.id
+        && (candidate.entry.calendarUid !== item.entry.calendarUid || candidate.sentAt > item.sentAt));
+      mailChanged();
+      return touched;
+    })();
     if (command === 'mail_sync') {
       const account = mail.accounts.find(a => a.id === payload.id); account.lastSync = Date.now()/1000;
       if (!mail.delivered.has(account.id)) {
@@ -743,7 +755,7 @@ async function checkMailSettings() {
   await until("Boolean(document.querySelector('.mail-import-toast')) === false && !document.querySelector('.mail-suggestion')");
   assert(await evaluate("window.__uiTest.day(window.__uiTest.shift(1))?.entries.some(entry=>entry.text.includes('Lieferung') && entry.time==='10:00' && entry.end==='12:00' && entry.showInJournal===false)"),'A reviewed suggestion is imported only on acceptance.');
   await until("window.__uiTest.mail.learning?.accepted===1");
-  // Turning on the account switch enables the same pipeline for subsequent ML and ICS suggestions.
+  // Enabling automatic imports still keeps tentative ML suggestions in review.
   await evaluate("document.querySelector('[data-mail-auto-import]').click()");
   await until("window.__uiTest.mail.accounts[0].autoImport===true");
   await evaluate(`window.__uiTest.mail.candidates.push({id:'reject-only',accountId:window.__uiTest.mail.accounts[0].id,messageKey:'reject-only',subject:'Review',sender:'person@example.org',sentAt:Date.now()/1000,date:window.__uiTest.shift(2),evidence:'Review',entry:{id:crypto.randomUUID(),kind:'event',text:'Rejected appointment',calendarUid:'reject-only',time:'12:00'}});window.__uiTest.mail.accounts[0].autoImport=false;window.__uiTest.emit('mail:changed',null)`);
@@ -789,12 +801,16 @@ async function checkMailSettings() {
   await until("window.__uiTest.day(window.__uiTest.shift(4))?.entries.some(entry=>entry.text==='Mail-Auto-Test') && window.__uiTest.mail.candidates.length === 0 && window.__uiTest.mail.pending.length === 1");
   assert.equal(await evaluate('window.__uiTest.mail.pending[0].message.key'),'deferred-text');
   await evaluate("document.querySelector('.mail-model .mail-check input').click()");
-  await until("window.__uiTest.mail.pending.length === 0 && window.__uiTest.day(window.__uiTest.shift(1))?.entries.some(entry=>entry.text==='Treffen' && entry.time==='17:00')");
+  await until("window.__uiTest.mail.pending.length === 0 && Boolean(document.querySelector('.mail-suggestion'))");
+  assert.equal(await evaluate("window.__uiTest.day(window.__uiTest.shift(1))?.entries.some(entry=>entry.text==='Treffen' && entry.time==='17:00') ?? false"),false,'A free-text suggestion stays pending with auto import enabled.');
+  await evaluate("document.querySelector('.mail-suggestion .is-primary').click()");
+  await until("!document.querySelector('.mail-suggestion')");
   await evaluate(`(() => { const account=structuredClone(window.__uiTest.mail.accounts[0]);
     window.__uiTest.mail.pending.push({account,message:{key:'range-ui',subject:'',sender:'person@example.org',sentAt:Date.now()/1000,text:'Treffen morgen 20 bis 21:20',html:'',calendars:[]}});
     return window.__uiTest.emit('mail:changed',null); })()`);
+  await until("Boolean(document.querySelector('.mail-suggestion'))");
+  await evaluate("document.querySelector('.mail-suggestion .is-primary').click()");
   await until("!document.querySelector('.mail-suggestion') && window.__uiTest.day(window.__uiTest.shift(1))?.entries.some(entry=>entry.text==='Treffen' && entry.time==='20:00' && entry.end==='21:20')");
-  await until("document.querySelector('.mail-import-toast')?.textContent.includes('21:20')");
   await evaluate("document.querySelector('.mail-account .is-danger').click()");
   await until('window.__uiTest.mail.accounts.length === 0');
   assert(await evaluate("window.__uiTest.day(window.__uiTest.shift(4))?.entries.some(entry => entry.text === 'Mail-Auto-Test')"), 'Removing a mail connection retains calendar entries.');
@@ -6845,7 +6861,7 @@ try {
     await checkCalendarStart();
   } else if (process.env.JOURNAL_UI_SCOPE === 'mail') {
     await checkMailSettings();
-    console.log('Mail review checks passed: default off, notification opens review, edit/accept/reject, account switch, automatic ML/ICS updates, and retained calendar data.');
+    console.log('Mail review checks passed: default off, notification opens review, edit/accept/reject, account switch, manual ML review and automatic ICS updates, and retained calendar data.');
   } else if (process.env.JOURNAL_UI_SCOPE === 'calendar') {
     await command('Emulation.setEmulatedMedia', { features:[{name:'prefers-reduced-motion',value:'reduce'}] });
     await checkCalendars();

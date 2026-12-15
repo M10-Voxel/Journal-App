@@ -143,6 +143,10 @@ impl Store {
     pub fn set_interface_language(&self, language: &str) -> Result<()> { self.conn.prepare_cached("INSERT INTO settings(key,value) VALUES('ui-language',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value")?.execute([language])?; Ok(()) }
     /// An import is atomic. Matching UIDs update the occurrence, even when it moved to another day.
     pub fn import_calendar(&mut self, entries: Vec<CalendarImport>) -> Result<Vec<String>> {
+        self.import_calendar_with_tags(entries, false)
+    }
+
+    pub(crate) fn import_calendar_with_tags(&mut self, entries: Vec<CalendarImport>, replace_tag: bool) -> Result<Vec<String>> {
         if entries.len() > 5000 { return Err("Zu viele Kalendereinträge (höchstens 5000 pro Import)".into()); }
         let mut uids = HashSet::new();
         let mut ids = HashSet::new();
@@ -183,8 +187,8 @@ impl Store {
             let position: i64 = tx.query_row("SELECT COALESCE(MAX(position)+1,0) FROM entries WHERE day_date=?1", [&item.date], |r| r.get(0))?;
             tx.execute("INSERT INTO entries(id,day_date,kind,text,done,position,cancelled,priority,time,reminder,plan,end_time,show_in_journal,calendar_uid,description,series,tag,reminder_before,icon,time_grid)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,?11,?12,?13,?14,?16,(SELECT id FROM tags WHERE id=?15),?17,?18,?19)
-                ON CONFLICT(id) DO UPDATE SET reminder_before=excluded.reminder_before,icon=COALESCE(excluded.icon,entries.icon),time_grid=CASE WHEN excluded.time IS NULL THEN 0 ELSE MAX(excluded.time_grid,entries.time_grid) END,day_date=excluded.day_date,kind=excluded.kind,text=excluded.text,description=excluded.description,done=excluded.done,cancelled=excluded.cancelled,priority=excluded.priority,time=excluded.time,reminder=excluded.reminder,end_time=excluded.end_time,show_in_journal=excluded.show_in_journal,calendar_uid=excluded.calendar_uid,series=excluded.series,tag=COALESCE(excluded.tag,entries.tag),position=CASE WHEN entries.day_date=excluded.day_date THEN entries.position ELSE excluded.position END",
-                params![id,item.date,e.kind,e.text,e.done,position,e.cancelled,e.priority,e.time,e.reminder,e.end,e.show_in_journal,e.calendar_uid,e.description,e.tag,series,e.reminder_before.clamp(0, MAX_REMINDER_BEFORE),e.icon.as_deref().filter(|icon| valid_icon(icon)),e.time_grid && e.time.is_some()])?;
+                ON CONFLICT(id) DO UPDATE SET reminder_before=excluded.reminder_before,icon=COALESCE(excluded.icon,entries.icon),time_grid=CASE WHEN excluded.time IS NULL THEN 0 ELSE MAX(excluded.time_grid,entries.time_grid) END,day_date=excluded.day_date,kind=excluded.kind,text=excluded.text,description=excluded.description,done=excluded.done,cancelled=excluded.cancelled,priority=excluded.priority,time=excluded.time,reminder=excluded.reminder,end_time=excluded.end_time,show_in_journal=excluded.show_in_journal,calendar_uid=excluded.calendar_uid,series=excluded.series,tag=CASE WHEN ?20 THEN excluded.tag ELSE COALESCE(excluded.tag,entries.tag) END,position=CASE WHEN entries.day_date=excluded.day_date THEN entries.position ELSE excluded.position END",
+                params![id,item.date,e.kind,e.text,e.done,position,e.cancelled,e.priority,e.time,e.reminder,e.end,e.show_in_journal,e.calendar_uid,e.description,e.tag,series,e.reminder_before.clamp(0, MAX_REMINDER_BEFORE),e.icon.as_deref().filter(|icon| valid_icon(icon)),e.time_grid && e.time.is_some(), replace_tag])?;
             // Keep a local tag when the source supplies none; otherwise use the imported category.
             let mut updated = e; updated.tag = tx.query_row("SELECT tag FROM entries WHERE id=?1", [&id], |r| r.get(0))?; updated.id = id;
             sync_linked(&tx, &updated, &mut touched)?;
@@ -221,6 +225,20 @@ impl Store {
         let tags = stmt.query_map([], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, icon: r.get(3)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(tags)
     }
+    #[cfg(feature = "mail")]
+    pub(crate) fn add_mail_tags(&mut self, tags: &[Tag]) -> Result<()> {
+        if tags.is_empty() { return Ok(()); }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for tag in tags {
+            tx.execute("INSERT INTO tags(id,name,color,position,icon)
+                SELECT ?1,?2,?3,COALESCE((SELECT MAX(position) FROM tags)+1,0),?4
+                WHERE NOT EXISTS(SELECT 1 FROM tags WHERE id=?1 OR name=?2 COLLATE NOCASE)
+                  AND (SELECT COUNT(*) FROM tags)<200", params![tag.id,tag.name,tag.color,tag.icon])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Replaces the list of tags (in this order). Tags left out are removed and their entries keep no tag; the days of
     /// those entries are returned, so the windows can show them anew.
     pub fn save_tags(&mut self, tags: &[Tag]) -> Result<Vec<String>> {

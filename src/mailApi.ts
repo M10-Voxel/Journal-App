@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { MailAccount, MailCandidate, MailPending } from './mail';
+import type { CalendarImport } from './journal';
 import type { ModelAnalysis } from './mailMl';
 export interface MailModelStatus { installed: boolean; enabled: boolean; installing: boolean; downloaded: number; total: number; error: string }
 export interface MailLearningStatus { accepted: number; rejected: number; ready: boolean }
@@ -24,5 +25,6 @@ export const mailApi = {
   pending: () => invoke<MailPending[]>('mail_pending'),
   stage: (accountId: string, messageKey: string, candidates: MailCandidate[], notice: string) => invoke<void>('mail_stage', { accountId, messageKey, candidates, notice }),
   candidates: () => invoke<MailCandidate[]>('mail_candidates'),
+  decide: (id: string, edited: CalendarImport | null, manual = true) => invoke<string[] | null>('mail_decide', { id, edited, manual }),
   resolve: (ids: string[], accepted: boolean, manual = true) => invoke<void>('mail_resolve', { ids, accepted, manual }),
 };

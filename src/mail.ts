@@ -60,3 +60,11 @@ export function latestMailCandidates(candidates: readonly MailCandidate[]): Mail
   }
   return [...latest.values()].sort((a, b) => a.date.localeCompare(b.date) || a.entry.text.localeCompare(b.entry.text));
 }
+
+/** The personal filter can hold back a trusted source, but cannot make a tentative suggestion safe to import. */
+export function automaticMailCandidates(candidates: readonly MailCandidate[], accounts: readonly MailAccount[]): MailCandidate[] {
+  const enabled = new Set(accounts.filter(account => account.enabled && account.autoImport).map(account => account.id));
+  return latestMailCandidates(candidates).filter(candidate =>
+    // Older recognizers marked generic JSON-LD events as safe.
+    candidate.automatic === true && !candidate.evidence.startsWith('Strukturierte Terminangabe ') && (candidate.relevance ?? 1) >= 0.35 && enabled.has(candidate.accountId));
+}

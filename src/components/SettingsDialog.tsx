@@ -115,7 +115,7 @@ function Preview({ layout }: { layout: ActionLayout }) {
   </svg>;
 }
 
-export function SettingsDialog({ settings, onChange, onClose, onImport, mailStatus, beforeSync, onDriveBusy, initialTab = 'appearance', initialWidgetId, bookView = 'double', onBookView }: { bookView?: BookView; onBookView?: (view: BookView) => void; beforeSync: () => Promise<void>; onDriveBusy: (busy: boolean) => void; initialTab?: SettingsTab; initialWidgetId?: string | null; settings: Settings; onChange: (settings: Settings) => void; onClose: () => void; onImport: (entries: CalendarImport[]) => Promise<void>; mailStatus: { count: number; error: string } }) {
+export function SettingsDialog({ settings, onChange, onClose, onImportMail, mailStatus, beforeSync, onDriveBusy, initialTab = 'appearance', initialWidgetId, bookView = 'double', onBookView }: { bookView?: BookView; onBookView?: (view: BookView) => void; beforeSync: () => Promise<void>; onDriveBusy: (busy: boolean) => void; initialTab?: SettingsTab; initialWidgetId?: string | null; settings: Settings; onChange: (settings: Settings) => void; onClose: () => void; onImportMail: (items: (CalendarImport & { id: string })[], manual: boolean) => Promise<Set<string>>; mailStatus: { count: number; error: string } }) {
   useLanguage();
   const [driveBusy, setDriveBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -247,7 +247,7 @@ export function SettingsDialog({ settings, onChange, onClose, onImport, mailStat
     updates: <UpdateSettings beforeChange={beforeSync} onBusy={value => { setDriveBusy(value); onDriveBusy(value); }} />,
     widgets: <DesktopWidgetSettings initialWidgetId={initialWidgetId} />,
     drive: <DriveSettings beforeSync={beforeSync} onBusy={value => { setDriveBusy(value); onDriveBusy(value); }} />,
-    mail: <MailSettings onImport={onImport} importError={mailStatus.error} />,
+    mail: <MailSettings onImport={onImportMail} importError={mailStatus.error} />,
   };
 
   return <div className="shortcut-backdrop" onPointerDown={event => { if (!driveBusy && event.target === event.currentTarget) onClose(); }}>

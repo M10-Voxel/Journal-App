@@ -3,6 +3,11 @@
 //! is, and the activity timers. Nothing here knows about windows or Tauri; several programs may open the same database at once (WAL).
 pub mod board;
 pub mod history;
+pub mod mail_review;
+#[cfg(feature = "mail")]
+pub mod mail_service;
+#[cfg(feature = "mail")]
+pub mod calendar_ics;
 pub mod storage;
 pub mod sync;
 pub mod sync_state;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { CalendarImport } from '../journal';
-import { latestMailCandidates } from '../mail';
+import type { MailCandidate } from '../mail';
+import { automaticMailCandidates, latestMailCandidates } from '../mail';
 import { mailApi } from '../mailApi';
 import { getLanguage } from '../i18n';
 import { saveTags } from '../tagStore';
@@ -9,7 +9,7 @@ import { classifyMailTag, ensureMailTags, mailTagId } from '../mailTags';
 import { mailText } from '../mail';
 
 /** Native polling continues in the tray. Mail events wake extraction in the main webview; imports use the editor's save/merge path. */
-export function useMailImport(onImport: (entries: CalendarImport[]) => Promise<void>) {
+export function useMailImport(onImport: (items: MailCandidate[], manual: boolean) => Promise<Set<string>>) {
   const latest = useRef(onImport); latest.current = onImport;
   const [status, setStatus] = useState({ count: 0, error: '' });
   useEffect(() => {
@@ -44,12 +44,11 @@ export function useMailImport(onImport: (entries: CalendarImport[]) => Promise<v
           const candidates = await mailApi.candidates() ?? [];
           // Read current account preferences, rather than the snapshot attached to a queued mail.
           const accounts = await mailApi.accounts() ?? [];
-          const automatic = latestMailCandidates(candidates).filter(candidate => (candidate.relevance ?? 1) >= 0.35 && accounts.some(account => account.id === candidate.accountId && account.autoImport === true));
+          const automatic = automaticMailCandidates(candidates, accounts);
           if (automatic.length && !disposed) {
-            await latest.current(automatic.map(({ date, entry }) => ({ date, entry })));
-            const uids = new Set(automatic.map(item => item.entry.calendarUid));
-            await mailApi.resolve(candidates.filter(item => uids.has(item.entry.calendarUid)).map(item => item.id), true, false);
-            await emit('journal:mail-imported', automatic.map(item => ({ id:item.id, text:item.entry.text, date:item.date, time:item.entry.time, end:item.entry.end })));
+            const accepted = await latest.current(automatic, false);
+            const imported = automatic.filter(item => accepted.has(item.id));
+            if (imported.length) await emit('journal:mail-imported', imported.map(item => ({ id:item.id, text:item.entry.text, date:item.date, time:item.entry.time, end:item.entry.end })));
           }
           if (!disposed) {
             const remaining = latestMailCandidates(await mailApi.candidates() ?? []);

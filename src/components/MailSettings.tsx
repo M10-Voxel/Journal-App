@@ -11,7 +11,7 @@ import { DateField, TimeField } from './FieldPickers';
 import { MailModelSetup } from './MailModelSetup';
 import { MailLearningSettings } from './MailLearningSettings';
 
-export function MailSettings({ onImport, importError }: { onImport: (entries: CalendarImport[]) => Promise<void>; importError: string }) {
+export function MailSettings({ onImport, importError }: { onImport: (entries: (CalendarImport & { id: string })[], manual: boolean) => Promise<Set<string>>; importError: string }) {
   useLanguage();
   const [accounts, setAccounts] = useState<MailAccount[]>([]), [candidates, setCandidates] = useState<MailCandidate[]>([]), [notices, setNotices] = useState<string[]>([]);
   const [adding, setAdding] = useState(false), [draft, setDraft] = useState<MailAccount | null>(null), [password, setPassword] = useState(''), [clientSecret, setClientSecret] = useState('');
@@ -38,8 +38,10 @@ export function MailSettings({ onImport, importError }: { onImport: (entries: Ca
   useEffect(() => {
     mounted.current = true;
     void reload().catch(reason => { if (mounted.current) setError(String(reason)); });
-    const stop = listen('mail:changed', () => { void reload().catch(reason => { if (mounted.current) setError(String(reason)); }); });
-    return () => { mounted.current = false; if (authorizing.current) void mailApi.cancel(); void stop.then(fn => fn()); };
+    const refresh = () => { void reload().catch(reason => { if (mounted.current) setError(String(reason)); }); };
+    const stop = Promise.all([listen('mail:changed', refresh), listen('journal:mail-suggestions', refresh)]);
+
+    return () => { mounted.current = false; if (authorizing.current) void mailApi.cancel(); void stop.then(listeners => listeners.forEach(unlisten => unlisten())); };
   }, []);
   const run = async (name: string, action: () => Promise<void>) => {
     if (busy) return;
@@ -66,8 +68,8 @@ export function MailSettings({ onImport, importError }: { onImport: (entries: Ca
   const accept = async (item: MailCandidate) => {
     if (!item.entry.text.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(item.date)) throw new Error(t("Bitte Titel und Datum prüfen."));
     if (item.entry.time && item.entry.end && item.entry.end <= item.entry.time) throw new Error(t("Das Ende muss nach dem Beginn liegen."));
-    await onImport([{ date: item.date, entry: { ...item.entry, text: item.entry.text.trim(), end: item.entry.time ? item.entry.end : null } }]);
-    await mailApi.resolve(candidates.filter(candidate => candidate.entry.calendarUid === item.entry.calendarUid).map(candidate => candidate.id), true);
+    const accepted = await onImport([{ ...item, entry: { ...item.entry, text: item.entry.text.trim(), end: item.entry.time ? item.entry.end : null } }], true);
+    if (!accepted.has(item.id)) { await reload(); return; }
     setEditing(null); setMessage(t("Termin im Kalender übernommen."));
   };
   const suggestions = latestMailCandidates(candidates);
@@ -166,7 +168,7 @@ export function MailSettings({ onImport, importError }: { onImport: (entries: Ca
         </div>}
         <div className="mail-actions"><button type="button" className="mail-button is-primary" disabled={Boolean(busy)} onClick={() => void run(item.id, () => accept(editing?.id === item.id ? editing : item))}><Icon name="check" />{t("Übernehmen")}</button>
           <button type="button" className="mail-button" disabled={Boolean(busy)} onClick={() => setEditing(editing?.id === item.id ? null : { ...item, entry: { ...item.entry } })}>{editing?.id === item.id ? t("Bearbeitung schließen") : t("Bearbeiten")}</button>
-          <button type="button" className="mail-button" disabled={Boolean(busy)} onClick={() => void run(item.id, () => mailApi.resolve(candidates.filter(candidate => candidate.entry.calendarUid === item.entry.calendarUid).map(candidate => candidate.id), false))}>{t("Ablehnen und lernen")}</button></div>
+          <button type="button" className="mail-button" disabled={Boolean(busy)} onClick={() => void run(item.id, async () => { await mailApi.decide(item.id, null); })}>{t("Ablehnen und lernen")}</button></div>
       </article>)}</div>
       {suggestions.length > 0 && <p className="mail-storage">{t("Ein bereits vorhandener Eintrag mit derselben Kalenderkennung wird beim Übernehmen aktualisiert.")}</p>}
       {notices.length > 0 && <details className="mail-notices"><summary>{t("Hinweise zur Auswertung")}</summary>{[...new Set(notices)].map((notice, index) => <p key={index}>{notice}</p>)}</details>}

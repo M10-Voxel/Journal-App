@@ -1,3 +1,4 @@
+import { mailApi } from './mailApi';
 // The journal's main window (main.tsx picks the window by its label and loads this one only for the journal).
 import type { CalendarDay } from './journal';
 import { useViewHistory } from './viewHistory';
@@ -501,7 +502,7 @@ export function App() {
       return journal.exportCalendar();
     });
   });
-  const importFromCalendar = useStableCallback(async (entries: CalendarImport[]) => {
+  const refreshCalendarImport = useStableCallback(async (persist: () => Promise<string[]>) => {
     await flushHistoryWindows();
     return serializeEditorMutation(async () => {
       if (!await save()) throw new Error(t("Bitte laufende Änderungen zuerst speichern und erneut versuchen."));
@@ -509,7 +510,8 @@ export function App() {
       const before = journal.cached(target);
       busyRef.current = true; setBusy(true);
       try {
-        const touched = await journal.importCalendar(entries);
+        const touched = await persist();
+        journal.invalidateDates(touched);
         if (touched.includes(target)) {
           const refreshed = await journal.load(target);
           // Keep typing done during the import, and merge only the imported fields into untouched entries.
@@ -522,7 +524,22 @@ export function App() {
     });
   });
 
-  const mailStatus = useMailImport(importFromCalendar);
+  const importFromCalendar = useStableCallback((entries: CalendarImport[]) => refreshCalendarImport(() => journal.importCalendar(entries)));
+  const importMail = useStableCallback(async (items: { id: string; date: string; entry: CalendarImport['entry']; tag?: CalendarImport['tag'] }[], manual: boolean) => {
+    const accepted = new Set<string>();
+    await refreshCalendarImport(async () => {
+      const days = new Set<string>();
+      for (const { id, date, entry, tag } of items) {
+        const touched = await mailApi.decide(id, { date, entry, tag }, manual);
+        if (!touched) continue;
+        accepted.add(id);
+        for (const day of touched) days.add(day);
+      }
+      return [...days];
+    });
+    return accepted;
+  });
+  const mailStatus = useMailImport(importMail);
 
   const moveFromCalendar = useStableCallback(async (entry: Entry, from: string, to: string, time: string | null, end: string | null) => {
     await flushHistoryWindows();
@@ -894,6 +911,6 @@ export function App() {
       onOpen={reminder => { dismissReminder(reminder); showFromCalendar(reminder.date, reminder.id); }} onDismiss={dismissReminder} />
     {help && <ShortcutHelp onClose={() => setHelp(false)} />}
     <div className="app-notices"><UpdateNotice onOpen={() => openSettings('updates')} /><MailImportToast onReview={() => openSettings('mail')} /></div>
-    {settingsOpen && <SettingsDialog key={settingsTab} bookView={bookView} onBookView={setBookView} initialTab={settingsTab} initialWidgetId={settingsWidgetId} beforeSync={async () => { if (!await save()) throw new Error(t("Lokale Änderungen konnten nicht gespeichert werden.")); await flushHistoryWindows(); }} onDriveBusy={value => { driveWorking.current = value; setDriveBusy(value); void emit('editor:paused', value); }} settings={settings} mailStatus={mailStatus} onImport={importFromCalendar} onClose={() => { if (!driveWorking.current) setSettingsOpen(false); }} onChange={next => { setSettings(next); saveSettings(next); }} />}
+    {settingsOpen && <SettingsDialog key={settingsTab} bookView={bookView} onBookView={setBookView} initialTab={settingsTab} initialWidgetId={settingsWidgetId} beforeSync={async () => { if (!await save()) throw new Error(t("Lokale Änderungen konnten nicht gespeichert werden.")); await flushHistoryWindows(); }} onDriveBusy={value => { driveWorking.current = value; setDriveBusy(value); void emit('editor:paused', value); }} settings={settings} mailStatus={mailStatus} onImportMail={importMail} onClose={() => { if (!driveWorking.current) setSettingsOpen(false); }} onChange={next => { setSettings(next); saveSettings(next); }} />}
   </div>;
 }

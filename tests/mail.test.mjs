@@ -3,7 +3,7 @@ import { decodeMailContent } from '../src/mailContent.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { latestMailCandidates, mailText, newMailAccount } from '../src/mail.ts';
+import { automaticMailCandidates, latestMailCandidates, mailText, newMailAccount } from '../src/mail.ts';
 import { recognizeMail } from '../src/mailRecognize.ts';
 
 const today = '2026-10-30';
@@ -75,4 +75,29 @@ test('delivery workday ranges use sending date and skip weekends',async()=>{
 test('HTML mail survives storage with Unicode and retains its plain text alternative',async()=>{
  const pending={account,message:message({subject:'Lieferung',text:'Lieferung in 1 bis 2 Werktagen',html:'<h1 style="color:red">Hallo 👋</h1>',sentAt:new Date('2026-11-06T12:00:00').getTime()/1000})};
  const result=await recognizeMail(pending,'2026-11-06');const body=decodeMailContent(result.candidates[0].entry.description);assert.equal(body.html,pending.message.html);assert(body.text.includes('Werktagen'));
+});
+
+
+test('automatic import requires a trusted suggestion and a currently enabled account', async () => {
+  const calendar = ['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:approved@example.org','DTSTART:20261031T110000','SUMMARY:Abholung','END:VEVENT','END:VCALENDAR'].join('\r\n');
+  const [trusted] = (await recognize({calendars:[calendar]})).candidates;
+  const enabled = {...account, autoImport:true};
+  assert.deepEqual(automaticMailCandidates([trusted], [enabled]), [trusted]);
+  assert.deepEqual(automaticMailCandidates([{...trusted, automatic:false, relevance:0.99}], [enabled]), []);
+  assert.deepEqual(automaticMailCandidates([{...trusted, relevance:0.2}], [enabled]), []);
+  assert.deepEqual(automaticMailCandidates([trusted], [{...enabled, enabled:false}]), []);
+  assert.deepEqual(automaticMailCandidates([{...trusted,evidence:'Strukturierte Terminangabe · 2026-11-12'}], [enabled]), []);
+  const newer = {...trusted, id:'later', sentAt:trusted.sentAt+1, automatic:false};
+  assert.deepEqual(automaticMailCandidates([trusted,newer], [enabled]), []);
+});
+
+test('newsletter launches and offers with dates are not interpreted as personal mail appointments', async () => {
+  for (const [subject,text] of [['Game launch newsletter','The game launches November 12 at 12:00.'],
+    ['Neue Kollektion am 12.11.2026','Shop now. Unsubscribe.']]) {
+    const out = await recognizeMail({account,message:message({subject,text})},today,async()=>assert.fail('Promotional mail should not reach the model.'));
+    assert.deepEqual(out.candidates, []);
+  }
+  const html = '<script type="application/ld+json">{"@type":"Event","name":"Game launch","startDate":"2026-11-12T12:00:00+01:00"}</script>';
+  const [publicEvent] = (await recognize({subject:'Game launch',html})).candidates;
+  assert.equal(publicEvent.automatic, false);
 });

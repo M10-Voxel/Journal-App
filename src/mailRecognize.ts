@@ -51,6 +51,14 @@ export function deliveryWorkdayWindow(subject:string,content:string,sentAt:numbe
  return null;
 }
 
+/** Common marketing copy can contain genuine dates for public launches and discounts. */
+function isPromotion(subject: string, content: string): boolean {
+  const offer = /\b(?:newsletter|flash sale|summer sale|black friday|cyber monday|(?:jetzt|hier) vorbestellen|pre.?order now|shop now|jetzt (?:shoppen|entdecken)|rabattcode|discount code|sale ends?|angebot endet)\b/i;
+  const mailingList = /\b(?:unsubscribe|newsletter abbestellen|vom newsletter abmelden|abbestellen|einstellungen f(?:ü|ue)r den newsletter)\b/i;
+  const transactionalSubject = /\b(?:bestellbestätigung|versandbestätigung|terminbestätigung|rechnung|order confirmation|shipping confirmation|appointment confirmation|invoice)\b/i;
+  return !transactionalSubject.test(subject) && (offer.test(subject) || (offer.test(content) && mailingList.test(content)));
+}
+
 /** Structured data is parsed directly; free text uses the isolated local model. */
 export async function recognizeMail({ account, message }: MailPending, today = localDate(), analyzer?: MailAnalyzer): Promise<{ candidates: MailCandidate[]; notice: string }> {
   if (message.notice) return { candidates: [], notice: message.notice };
@@ -67,6 +75,7 @@ export async function recognizeMail({ account, message }: MailPending, today = l
   }
   const event = (text: string, time: string | null, end: string | null): Entry => ({ id: '', kind: 'event', text, time, end: time && end && end > time ? end : null, done: false, cancelled: false, priority: false, reminder: false, plan: null });
   const content = message.text || mailText(message.html);
+  const promotion = isPromotion(message.subject, content);
   if ((!analyzer && /\b(?:abgesagt|storniert|cancelled|canceled)\b/i.test(message.subject)) || message.calendars.some(ics => /(?:METHOD:CANCEL|STATUS:CANCELLED)/i.test(ics))) {
     return { candidates, notice: t("Mögliche Absage erkannt. Vorhandenen Termin bitte im Kalender prüfen; es wurde kein neuer Eintrag angelegt.") };
   }
@@ -74,7 +83,7 @@ export async function recognizeMail({ account, message }: MailPending, today = l
     try {
       const { importCalendar } = await import('./ical.ts');
       const preview = await importCalendar(calendar, Number(today.slice(0, 4)));
-      for (const item of preview.entries) await add(item, `ics:${item.entry.calendarUid}`, `Kalenderanhang · ${message.subject}`, true);
+      for (const item of preview.entries) await add(item, `ics:${item.entry.calendarUid}`, `Kalenderanhang · ${message.subject}`, !promotion);
       notices.push(...preview.notices);
       if (preview.entries.length > 200) notices.push(t("Der Kalenderanhang enthält viele Termine. Es werden höchstens 200 zukünftige Termine pro Mail vorgeschlagen."));
     } catch { notices.push(t("Ein Kalenderanhang konnte nicht ausgewertet werden.")); }
@@ -98,11 +107,12 @@ export async function recognizeMail({ account, message }: MailPending, today = l
         const track = typeof data.trackingNumber === 'string' ? data.trackingNumber.trim() : '';
         const name = typeof data.name === 'string' ? data.name : type === 'ParcelDelivery' ? `Lieferung${track ? ` · ${track}` : ''}` : message.subject;
         await add({ date: from.date, entry: event(name, to && to.date>from.date ? from.time ?? '00:00' : from.time, to && to.date>from.date ? `${String(Math.round((Date.parse(to.date)-Date.parse(from.date))/86400000)*24+Number((to.time ?? '23:59').split(':')[0])).padStart(2,'0')}:${(to.time ?? '23:59').split(':')[1]}` : to?.time ?? null) },
-          track ? `parcel:${track}` : `structured:${message.key}:${start}`, `Strukturierte ${type === 'ParcelDelivery' ? 'Lieferankündigung' : 'Terminangabe'} · ${start}${finish ? ` – ${finish}` : ''}`, true);
+          track ? `parcel:${track}` : `structured:${message.key}:${start}`, `Strukturierte ${type === 'ParcelDelivery' ? 'Lieferankündigung' : 'Terminangabe'} · ${start}${finish ? ` – ${finish}` : ''}`, type === 'ParcelDelivery' && !promotion);
       }
     } catch { notices.push(t("Strukturierte Maildaten konnten nicht vollständig gelesen werden.")); }
   }
   if (candidates.length) return { candidates, notice: [...new Set(notices)].join(' ').slice(0, 2000) };
+  if (promotion) return { candidates, notice: '' };
   const workdays=deliveryWorkdayWindow(message.subject,content,message.sentAt);
   if(workdays){await add({date:workdays.date,entry:event(message.subject || 'Lieferung',workdays.time,workdays.end)},`delivery-window:${message.key}`,workdays.evidence,true);return {candidates,notice:'Lieferfenster in Werktagen erkannt; Feiertage sind nicht berücksichtigt.'};}
   if (analyzer) {

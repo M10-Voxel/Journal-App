@@ -13,3 +13,26 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 uuid = { version = "1", features = ["v4"] }
 # Ids of timer sessions in the calendar, derived as the app always did (SHA-256 of the session).
 sha2 = "0.10"
+
+imap = { version = "2.4.1", optional = true }
+native-tls = { version = "0.2", optional = true }
+mailparse = { version = "0.16", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "form", "query", "native-tls"], optional = true }
+base64 = { version = "0.22", optional = true }
+url = { version = "2", optional = true }
+ical = { version = "0.11", optional = true }
+rrule = { version = "0.14", optional = true }
+chrono-tz = { version = "0.10", optional = true }
+regex = { version = "1", optional = true }
+
+gliner25-rs = { version = "=0.5.6", default-features = false, optional = true }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic"], optional = true }
+zip = { version = "6", default-features = false, features = ["deflate"], optional = true }
+rquickjs = { version = "0.11", optional = true }
+icu_segmenter = { version = "2.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"], optional = true }
+
+[features]
+mail = ["dep:imap", "dep:native-tls", "dep:mailparse", "dep:reqwest", "dep:base64", "dep:url", "dep:ical", "dep:rrule", "dep:chrono-tz", "dep:regex", "dep:windows", "dep:gliner25-rs", "dep:ort", "dep:zip", "dep:rquickjs", "dep:icu_segmenter"]
