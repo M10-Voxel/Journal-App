@@ -42,6 +42,7 @@ mod snapshot;
 mod instance;
 mod journal;
 mod placement;
+mod page_turn;
 mod reminder;
 mod engine;
 mod repeat;
@@ -670,6 +671,11 @@ impl App {
             }
         }
         self.state.preferences = next;
+        if key == PreferenceKey::DayPages {
+            self.state.dock_part = form::DockPart::Entries;
+            if self.state.pane.edit.is_none() && self.state.pane.side.is_none() { self.state.pane.reset(); }
+            self.state.values_page = false;
+        }
         self.state.language = next.effective_language(self.journal_language);
         // A panel of the info bar moved: it (and the stretch of the edge that opens it) goes to its new place.
         if key == PreferenceKey::InfoNowSlot { infobar::update(next.info_bar, self.state.language); }
@@ -1420,37 +1426,74 @@ impl App {
         let mut entries = Vec::new();
         let mut footer_rows = Vec::new();
         // Docked, `/Bewertung` and `/Aktivitäten` show only those: their part (the bottom one) takes the whole height.
-        let lifted = docked() && self.state.dock_part != form::DockPart::Entries;
+        let page = self.state.day_page();
+        let chart = page == day::Page::Chart;
+        let vertical = self.bar.get_stacked();
+        let back = self.state.pane.chart_back();
+        self.bar.set_day_pages(page != day::Page::Combined);
+        self.bar.set_chart_page(chart);
+        self.bar.set_turn_label(if chart { dt.entries } else { dt.chart_page }.into());
+        self.bar.set_chart_empty(dt.chart_empty.into());
+        self.bar.set_chart_back(back.map_or(-1, |n| n as i32));
+        self.bar.set_chart_editable(day::EDIT_BACK as i32);
+        if chart {
+            let (low, high) = day.chart_range();
+            self.bar.set_chart_low(low as i32);
+            self.bar.set_chart_high(high as i32);
+            let format = if self.state.language == texts::Language::De { "%d.%m" } else { "%d/%m" };
+            self.bar.set_chart_dates(strings((0..day_view::CHART_DAYS).rev().map(|n| repeat::shift(day.date, -(n as i64)).format(format).to_string())));
+            let selected = day.rows.iter().flat_map(|row| &row.dials).position(|d| d.selected);
+            self.bar.set_chart_selected(selected.map_or(-1, |n| n as i32));
+        }
+        let lifted = chart || (docked() && page == day::Page::Combined && self.state.dock_part != form::DockPart::Entries);
         self.bar.set_day_footer_only(lifted);
+
+        use day_view::RowKind as K;
+        // Reserve room for three activities before sizing the graph. Longer lists scroll.
+        let page_height = self.bar.get_day_page_height();
+        let compact = chart && page_height < theme.get_chart_compact();
+        let heading = if compact { theme.get_day_heading_height().min(theme.get_chart_short_heading()) }
+            else { theme.get_day_heading_height() };
+        let activity_height = if compact { theme.get_day_symbol_box() } else { theme.get_day_row_height() };
+        let mut graph_height = page_height - heading - theme.get_day_bottom();
+        if chart && !vertical {
+            let count = day.rows.iter().filter(|row| matches!(row.kind, K::Activity | K::Timer)).count();
+            if paired { graph_height -= heading; }
+            graph_height -= count.min(3) as f32 * activity_height;
+        }
         for row in &day.rows {
-            use day_view::RowKind as K;
             let kind = match row.kind { K::Heading => 0, K::Entry => 1, K::Activity => 3, K::Empty => 4, K::Title => 5, K::Timer => 6, K::Dials => 7, K::Note => 8 };
             // The values and the checklist stand at the bottom, side by side when both are shown.
+            if chart && row.kind == K::Timer && !footer { footer = true; top = 0.0; }
             if row.kind == K::Heading && (row.icon == "gauge" || row.icon == "activity") && !footer {
                 footer = true;
                 entries_height = top;
             }
             if row.kind == K::Heading && row.icon == "gauge" {
                 top = 0.0;
-                column = i32::from(paired);
+                column = i32::from(paired && (!chart || vertical));
             }
             if row.kind == K::Heading && row.icon == "activity" {
-                column = if values_shown { 2 } else { 0 };
-                top = 0.0;
+                column = if values_shown && (!chart || vertical) { 2 } else { 0 };
+                if !chart || vertical { top = 0.0; }
             }
             let inner = self.bar.get_form_space() - 2.0 * theme.get_padding();
             let width = if column == 0 { inner } else { (inner - theme.get_gap()) / 2.0 };
             // The dials: up to three side by side, four as two by two, five and six three to a line; smaller where
             // the room asks for it.
             let dial_count = row.dials.len();
-            let columns = dial_layout_columns(dial_count);
+            let columns = if chart {
+                (width / theme.get_chart_key_width()).floor().max(1.0) as usize
+            } else { dial_layout_columns(dial_count) };
             let spacing = theme.get_dial_spacing();
             let cell = theme.get_dial_cell_width().min((width - spacing * (columns as f32 - 1.0)) / columns as f32);
             // Whole physical pixels: the drawn ring is shown 1:1, sharp at any scale.
             let dial_size = (theme.get_dial_size() * cell / theme.get_dial_cell_width() * scale).floor() / scale;
             let dial_row = theme.get_dial_row_height() - (theme.get_dial_size() - dial_size);
             let tall = match row.kind {
-                K::Heading => theme.get_day_heading_height(), K::Title => theme.get_day_title_height(),
+                K::Heading => heading, K::Title => theme.get_day_title_height(),
+                K::Dials if chart => graph_height,
+                K::Activity | K::Timer if chart => activity_height,
                 K::Dials => dial_row * dial_count.div_ceil(columns) as f32,
                 // The note: as many lines as its text takes (about), more while it is written.
                 // The note: a field of a few lines at least, growing with its text (and over the rest of the room when
@@ -1468,7 +1511,9 @@ impl App {
             if footer { bottom = bottom.max(top); }
             if row.selected || row.editing || row.dials.iter().any(|d| d.selected) {
                 let line = row.dials.iter().position(|d| d.selected).unwrap_or_default() / columns;
-                focus = (footer, y + line as f32 * dial_row, tall.min(dial_row));
+                focus = if chart && row.kind == K::Dials {
+                    (true, 0.0, y + tall)
+                } else { (footer, y + line as f32 * dial_row, tall.min(dial_row)) };
             }
             let model = DayRow {
                 column, top: y, tall, kind, item: index_of(&row.item), icon: journal_image(&self.bar, row.icon, if kind == 0 { heading_icon } else { symbol }, scale),
@@ -1476,20 +1521,23 @@ impl App {
                 has_color: row.color.is_some(), color: color(row.color), done: row.done, priority: row.priority, trace: row.trace, foreign: row.foreign,
                 selected: row.selected, editing: row.editing, track: row.track, has_timer: row.timer.is_some(),
                 timer_running: row.timer.as_ref().is_some_and(|t| t.running), timer_clock: row.timer.as_ref().map(|t| t.clock.clone()).unwrap_or_default().into(),
-                label: row.label.clone().into(), detail: row.detail.clone().into(), description: row.description.trim().into(),
+                label: row.label.clone().into(), detail: if chart && row.icon == "gauge" {
+                    if back.is_some() { dt.chart_edit.into() } else { dt.chart_select.into() }
+                } else { row.detail.clone().into() }, description: row.description.trim().into(),
                 dial_columns: columns as i32, dial_cell: cell, dial_size, dial_row,
                 plain: matches!(row.item, Some(day_view::Item::PeriodEntry(_))),
                 fill: false,
                 dials: std::rc::Rc::new(slint::VecModel::from(row.dials.iter().map(|d| DialCell {
                     raw: d.raw.unwrap_or(d.min) as i32, low: d.min as i32, high: d.max as i32, item: index_of(&Some(d.item.clone())), label: d.label.clone().into(), value: d.value.clone().into(), selected: d.selected,
-                    color: color(Some(d.color)), image: if theme.get_linear_meter() { Default::default() } else { dial_image(dial_size, thickness * dial_size / dial_px, d.fill, track, rgba(color(Some(d.color))), scale) },
+                    history: d.history.map(|values| slint::ModelRc::from(values.map(|v| v.unwrap_or(-1.0)).as_slice())).unwrap_or_default(),
+                    color: color(Some(d.color)), image: if chart || theme.get_linear_meter() { Default::default() } else { dial_image(dial_size, thickness * dial_size / dial_px, d.fill, track, rgba(color(Some(d.color))), scale) },
                 }).collect::<Vec<_>>())).into(),
             };
             if footer { footer_rows.push(model); } else { entries.push(model); }
         }
         // The note as the last line of the list takes the room left under it.
         if let Some(last) = entries.last_mut() { last.fill = last.kind == 8; }
-        self.bar.set_day_list_height(entries_height);
+        self.bar.set_day_list_height(if footer { entries_height } else { top });
         self.bar.set_day_footer_height(bottom);
         self.bar.set_day_rows(std::rc::Rc::new(slint::VecModel::from(entries)).into());
         self.bar.set_day_footer_rows(std::rc::Rc::new(slint::VecModel::from(footer_rows)).into());
@@ -1555,6 +1603,7 @@ impl App {
 
     fn effect_with(&mut self, effect: form::Effect, later: bool) {
         self.bar.invoke_dismiss_preview();
+        if effect.turn_page && self.state.preferences.day_animation { page_turn::begin(&self.bar); }
         if let Some(text) = effect.text {
             self.bar.set_text(text.into());
             self.bar.invoke_select_text();
@@ -2256,6 +2305,11 @@ fn connect(bar: &Bar) {
     bar.global::<KeyBindings>().on_resolve(route_key);
     bar.on_open_settings(|| with_app(App::show_settings));
     let weak = bar.as_weak();
+    let turn_bar = bar.as_weak();
+    bar.on_turn_frame(move |sheet, time, forward| {
+        let Some(bar) = turn_bar.upgrade() else { return slint::Image::default() };
+        page_turn::frame(&sheet, time, forward, &bar.global::<Theme>())
+    });
     bar.on_dial_preview(move |value, low, high, color, size| {
         let Some(bar) = weak.upgrade() else { return slint::Image::default(); };
         let theme = bar.global::<Theme>();
@@ -2388,6 +2442,15 @@ fn connect(bar: &Bar) {
     }));
     bar.on_gap_edited(|gap, text| with_app(|app| { app.state.gap_edited(gap.max(0) as usize, &text); app.draw(); }));
     bar.on_day_edited(|text| with_app(|app| app.state.pane.edited(&text)));
+    bar.on_turn_day(|values| with_app(|app| {
+        let effect = app.state.turn_day(values);
+        app.effect(effect);
+    }));
+    bar.on_chart_point(|back, value, write| with_app(|app| {
+        let out = app.state.with_pane(|pane, cx| pane.chart_point(cx, back as usize, write.then_some(i64::from(value))));
+        let effect = app.state.pane_effect(out);
+        app.effect(effect);
+    }));
     bar.on_day_click(|item, part| with_app(|app| {
         let Some(item) = app.day_items.get(item.max(0) as usize).cloned().filter(|_| item >= 0) else { return };
         let out = app.state.with_pane(|pane, cx| pane.click(cx, item, part));
@@ -2916,6 +2979,10 @@ mod tests {
             if std::env::var_os("J_TERMINAL_UI_CAPTURE").is_none() { return; }
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+            capture_frame(window, name);
+        }
+        fn capture_frame(window: &slint::Window, name: &str) {
+            if std::env::var_os("J_TERMINAL_UI_CAPTURE").is_none() { return; }
             let pixels = window.take_snapshot().unwrap();
             let mut bytes = format!("P6\n{} {}\n255\n", pixels.width(), pixels.height()).into_bytes();
             for pixel in pixels.as_slice() { bytes.extend_from_slice(&[pixel.r, pixel.g, pixel.b]); }
@@ -3573,6 +3640,125 @@ mod tests {
         assert!(day_labels(&bar).contains(&"Sport".to_string()) && day_labels(&bar).contains(&"Recherche".to_string()), "{:?}", day_labels(&bar));
         assert!(bar.get_day_footer_rows().iter().any(|row| row.kind == 7 && row.dials.iter().any(|dial| dial.label == "Bewertung" && dial.value == "7")));
         assert!(bar.get_day_footer_rows().iter().any(|row| row.kind == 3 && row.label == "Lesen" && row.done && row.detail == "45 Min."));
+        // The optional second page, keyboard and pointer in the same software-rendered window.
+        {
+            let prefs = with_app_value(|app| app.state.preferences);
+            let hotkey = with_app_value(|app| app.active_hotkey);
+            let original = with_app_value(|app| app.state.journal.as_ref().unwrap().store.period_data().unwrap());
+            let mut data: serde_json::Value = serde_json::from_str(&original).unwrap();
+            data["definitions"].as_array_mut().unwrap().push(serde_json::json!({"id":"music","name":"Gitarre","color":"#b58aff"}));
+            data["scales"].as_array_mut().unwrap().push(serde_json::json!({"id":"sleep","name":"Schlaf","min":0,"max":12,"color":"#37bd99"}));
+            for (i, (rating, stress, sleep)) in [(6,4,8), (5,6,6), (8,2,10), (7,5,8), (9,2,11), (8,3,7), (7,3,9)].into_iter().enumerate() {
+                let day = &mut data["days"][format!("2026-11-{}", 12 + i)];
+                day["rating"] = rating.into();
+                day["scales"] = serde_json::json!({"stress":stress, "sleep":sleep});
+            }
+            with_app(|app| {
+                app.state.journal.as_ref().unwrap().store.save_period_data(&data.to_string()).unwrap();
+                app.state.reload();
+                app.state.preferences.day_pages = true;
+                app.active_hotkey = Some(app.bindings.system_hotkey());
+                app.draw();
+            });
+            fit_viewport(&bar);
+            assert!(bar.get_day_pages() && !bar.get_chart_page() && bar.get_day_footer_rows().row_count() == 0);
+            let page_height = bar.get_content_height();
+            assert_eq!(page_height, bar.global::<Theme>().get_calendar_height());
+            capture(&bar, "day-pages-front");
+            send_key_combo(&bar, [K::PageDown]);
+            assert!(bar.get_chart_page() && bar.get_day_rows().row_count() == 0);
+            assert_eq!(bar.get_chart_selected(), 0);
+            assert_eq!((bar.get_chart_low(), bar.get_chart_high()), (0, 12));
+            assert!(bar.get_turn_progress() < 1.0);
+            assert_eq!(bar.get_content_height(), page_height);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(110));
+            capture_frame(bar.window(), "day-turn-forward");
+            send_key_combo(&bar, [K::Return]);
+            send_key_combo(&bar, [K::Shift, K::Tab]);
+            assert_eq!(bar.get_chart_back(), 1);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+            assert_eq!(bar.get_turn_progress(), 1.0);
+            capture(&bar, "day-chart");
+            let theme = bar.global::<Theme>();
+            click(&bar, slint::LogicalPosition::new(theme.get_padding() + theme.get_chart_key_width() * 1.5,
+                theme.get_line_height() + theme.get_day_heading_height() + theme.get_chart_key_height() / 2.0));
+            assert_eq!((bar.get_chart_selected(), bar.get_chart_back()), (1, 0));
+            // Click the last column at mid-height and check that only today's stress value changes.
+            let chart_x = bar.get_form_space() - theme.get_padding() - theme.get_chart_axis_width() / 2.0 - theme.get_calendar_gap();
+            let chart_y = theme.get_line_height() + theme.get_day_heading_height() + theme.get_chart_key_height()
+                + (bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap().tall - theme.get_chart_key_height()
+                    + theme.get_padding() - theme.get_chart_axis_height()) / 2.0;
+            click(&bar, slint::LogicalPosition::new(chart_x, chart_y));
+            let stress = || bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap().dials.row_data(1).unwrap().raw;
+            assert_eq!(stress(), 6, "The midpoint belongs to the common 0–12 axis.");
+            let chart_top = theme.get_line_height() + theme.get_day_heading_height() + theme.get_chart_key_height()
+                + theme.get_gap() + theme.get_padding();
+            click(&bar, slint::LogicalPosition::new(chart_x, chart_top));
+            assert_eq!(stress(), 10, "The 0–10 scale stops at 10 even at the top of the plot.");
+            send_key_combo(&bar, [K::UpArrow]);
+            assert_eq!(stress(), 10);
+            type_text(&bar, "3");
+            assert_eq!(stress(), 3);
+            for (look, orientation, name) in [
+                (settings::Look::Nebula, settings::Orientation::Horizontal, "day-chart-nebula"),
+                (settings::Look::Journal, settings::Orientation::Horizontal, "day-chart-light"),
+                (settings::Look::Journal, settings::Orientation::Vertical, "day-chart-vertical"),
+                (settings::Look::JournalNight, settings::Orientation::Horizontal, "day-chart-night"),
+            ] {
+                with_app(|app| { app.state.preferences.orientation = orientation; theme.set_look(look as i32); app.draw(); });
+                fit_viewport(&bar);
+                if theme.get_journal() {
+                    assert!(theme.get_day_key_radius() > theme.get_keycap_radius());
+                }
+                assert_eq!(bar.get_day_footer_rows().iter().find(|r| r.kind == 3).unwrap().column,
+                    if orientation == settings::Orientation::Vertical { 2 } else { 0 });
+                assert_eq!(bar.get_day_footer_rows().iter().filter(|r| r.kind == 3).count(), 3);
+                assert_eq!(bar.get_day_footer_height() + theme.get_day_bottom(), bar.get_day_page_height());
+                capture(&bar, name);
+            }
+            bar.set_docked(true);
+            theme.set_look(settings::Look::Raycast as i32);
+            with_app(App::draw);
+            fit_viewport(&bar);
+            assert_eq!(bar.get_day_footer_height() + theme.get_day_bottom(), bar.get_day_page_height());
+            capture(&bar, "day-chart-docked");
+            let pick_y = theme.get_infobar_radius() + theme.get_line_height() + theme.get_chart_short_heading() + theme.get_chart_key_height() / 2.0;
+            click(&bar, slint::LogicalPosition::new(bar.get_form_space() - theme.get_padding() - theme.get_chart_key_arrow() / 2.0, pick_y));
+            click(&bar, slint::LogicalPosition::new(bar.get_form_space() / 4.0, pick_y));
+            assert_eq!(bar.get_chart_selected(), 2);
+            bar.set_docked(false);
+            theme.set_look(settings::Look::JournalNight as i32);
+            with_app(App::draw);
+            fit_viewport(&bar);
+            assert_eq!(bar.get_content_height(), page_height);
+            send_key_combo(&bar, [K::PageUp]);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+            assert!(bar.get_turn_progress() < 1.0);
+            capture_frame(bar.window(), "day-turn-back");
+            assert!(!bar.get_chart_page());
+            assert_eq!(bar.get_content_height(), page_height);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(150));
+            assert_eq!(bar.get_turn_progress(), 1.0);
+            with_app(|app| { app.change_preference(PreferenceKey::DayAnimation, 0); });
+            let turn = slint::LogicalPosition::new(theme.get_padding() + theme.get_footer_menu_size() + theme.get_gap(),
+                page_height - theme.get_footer_height() / 2.0);
+            click(&bar, turn);
+            assert!(bar.get_chart_page());
+            assert_eq!(bar.get_content_height(), page_height);
+            assert_eq!(bar.get_turn_progress(), 1.0);
+            click(&bar, turn);
+            assert!(!bar.get_chart_page());
+            assert_eq!(bar.get_turn_progress(), 1.0);
+            with_app(|app| {
+                app.state.journal.as_ref().unwrap().store.save_period_data(&original).unwrap();
+                app.state.reload();
+                app.state.preferences = prefs;
+                app.active_hotkey = hotkey;
+                theme.set_look(prefs.look as i32);
+                app.draw();
+            });
+            fit_viewport(&bar);
+        }
         // Docked, `/Bewertung` shows only the rating and the values (their dials drawn) at the top of the left side.
         {
             let kinds = |bar: &Bar| bar.get_day_footer_rows().iter().map(|row| row.kind).collect::<Vec<_>>();
@@ -4476,7 +4662,7 @@ mod tests {
             {
                 use slint::platform::{PointerEventButton, WindowEvent};
                 // The time's row, under the window's rows (style, position, look) and the appearance's.
-                let at = slint::LogicalPosition::new(600.0, 715.0 + settings_theme.get_settings_detail_height());
+                let at = slint::LogicalPosition::new(600.0, 715.0 + 2.0 * settings_theme.get_settings_detail_height() + settings_theme.get_settings_padding());
                 keys_window.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
                 keys_window.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
                 let press = |text: slint::SharedString| {

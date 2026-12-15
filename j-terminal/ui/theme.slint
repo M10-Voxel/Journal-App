@@ -176,7 +176,8 @@ export global Theme {
     // key turns mint), as in the app; pressing changes nothing. At night all of it dark.
     out property <length> key-edge: size(0px, 3px);
     out property <length> key-radius: nebula ? 0px : 10px;           // the face's rounding (a pill when lower)
-    out property <length> key-spot-inset: 2px;        // a round key keeps this far from its neighbours
+    out property <length> day-key-radius: 10px;          // journal day navigation and rating keys
+    out property <length> key-spot-inset: 2px;        // space between adjacent day controls
     out property <color> key-face: pick(transparent, #f1ecf9, #2a2340);
     out property <color> key-face-hover: pick(transparent, #c5e1de, #23403b);
     out property <color> key-chosen: pick(transparent, #ded5f4, #2a2340);   // at night as dark as a plain key
@@ -561,6 +562,27 @@ export global Theme {
     out property <length> day-bar-radius: nebula ? 0px : 3px;
     out property <color> day-bar-background: pick(#ffffff0d, #2b214014, #efe8ff14);
     out property <length> day-bottom: 8px;
+    out property <duration> day-turn-forward-time: 250ms;
+    out property <duration> day-turn-back-time: 210ms;
+    out property <color> day-fold: strong.mix(background, look == 1 ? 0.18 : 0.09);
+    out property <color> day-fold-light: strong.mix(background, look == 1 ? 0.035 : 0.29);
+    out property <color> day-fold-shadow: pick(#00000085, #291e4b59, #07041199);
+    out property <length> chart-key-width: 126px;
+    out property <length> chart-key-height: 32px;
+    out property <length> chart-min-pane: 376px;
+    out property <length> chart-compact: 320px;
+    out property <length> chart-short-heading: 22px;
+    out property <length> chart-min-plot: 116px;
+    out property <length> chart-min-vertical: 174px;
+    out property <length> chart-key-arrow: 20px;
+    out property <length> chart-dense-axis: 112px;
+    out property <length> chart-axis-width: 42px;
+    out property <length> chart-axis-height: 24px;
+    out property <length> chart-guide-size: 30px;
+    out property <length> chart-point: 7px;
+    out property <length> chart-cross: 12px;
+    out property <float> chart-faint: 0.49;
+    out property <float> chart-wash: 0.12;
     out property <float> day-footer-share: 0.48;
     out property <float> day-done-opacity: 0.45;
     out property <length> day-title-height: 34px;

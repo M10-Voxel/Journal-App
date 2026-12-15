@@ -268,6 +268,7 @@ pub struct Effect {
     pub analysis: bool,
     /// The preferences changed (the notepad's width): written to the file.
     pub save_preferences: bool,
+    pub turn_page: bool,
     /// The settings window is to open.
     pub settings: bool,
     /// The search bar gets this text.
@@ -414,6 +415,7 @@ pub struct Form {
     suspended_notes: Vec<notepad::Draft>,
     /// Docked: what the left shows of a day (its entries, or with `/Bewertung` / `/Aktivitäten` those instead).
     pub dock_part: DockPart,
+    pub values_page: bool,
     /// How much taller the days are (Strg+wheel), how much wider the hours (Strg+Shift+wheel), and the minute at the
     /// left edge of the hours (Shift+wheel).
     zoom_days: f32,
@@ -581,7 +583,7 @@ impl Form {
             pick: 0, editor: Editor::default(), menu: None, tried: false, last_saved: None, status: None, flash: None,
             metrics: Metrics::default(), options: None, options_backup: Values::default(), cal_top: repeat::shift(today, -1), cal_offset: 0.0, cal_target: None,
             cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_items: Vec::new(), shown_metrics: Metrics::default(),
-            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
+            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
             templates: Default::default(), template: None, fill: None, fill_epoch: 0, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
     }
 
@@ -614,6 +616,7 @@ impl Form {
             self.cal_top = repeat::shift(today, -1); self.cal_offset = 0.0; self.cal_target = None;
             self.view_day = None;
         }
+        self.values_page = false;
         self.pane.reset();
         if !self.dirty() { self.template = None; self.from_template = false; self.entry_open = self.preferences.start_view == crate::settings::StartView::Entry; }
         let effect = self.enter_row(TITLE);
@@ -839,6 +842,11 @@ impl Form {
                             // A day's part: from a week … year back to the day.
                             if self.view != crate::features::View::Day { self.set_view(crate::features::View::Day); }
                         }
+                        if self.day_page() != day_pane::Page::Combined {
+                            self.dock_part = DockPart::Entries;
+                            self.values_page = true;
+                            self.pane.reset();
+                        }
                         let out = self.with_pane(|pane, cx| pane.focus_period(cx, rating));
                         self.pane_effect(out)
                     }
@@ -881,6 +889,9 @@ impl Form {
             }
             Key::Enter => self.choose_command(self.command_selected),
             Key::Escape if !self.search.is_empty() => { self.search_edited(""); Effect { search: Some(String::new()), ..Effect::default() } }
+            Key::PageDown => self.turn_day(true),
+            Key::PageUp => self.turn_day(false),
+            Key::Escape if self.day_page() == day_pane::Page::Chart => self.turn_day(false),
             Key::Escape if self.dock_part != DockPart::Entries => {
                 self.dock_part = DockPart::Entries;
                 self.pane.cursor = None;
@@ -2494,6 +2505,7 @@ impl Form {
         self.menu = None;
         self.status = None;
         let minute = ((self.now / 60 + 1) % 24) * 60;
+        self.turn_day(false);
         self.browse = Some(Browse { day, entry: None, hours: false, minute });
         // The entry chosen in the day view is where it starts (in the hours when it has a time there).
         if let (Some(crate::day_view::Item::Entry(id)), false) = (&self.pane.cursor, self.entry_open || self.notepad_modal() || day != self.day_shown()) {
@@ -2709,7 +2721,7 @@ impl Form {
 
     pub fn set_view(&mut self, view: crate::features::View) {
         let view = self.preferences.features.available(view);
-        if view != self.view { self.pane.reset(); }
+        if view != self.view { self.values_page = false; self.pane.reset(); }
         self.view = view;
         self.status = None;
     }
@@ -2759,13 +2771,14 @@ impl Form {
         let date = self.day_shown();
         let now = if self.fixed_clock { self.clock_ms } else { day_pane::Ctx::clock() };
         let (view, features) = (self.view, self.pane_features());
-        let mut cx = day_pane::Ctx { store: self.journal.as_mut().map(|journal| &mut journal.store), snapshot: self.snapshot.as_mut(), date, today: self.today, language: self.language, now, view, features };
+        let mut cx = day_pane::Ctx { page: self.day_page(), store: self.journal.as_mut().map(|journal| &mut journal.store), snapshot: self.snapshot.as_mut(), date, today: self.today, language: self.language, now, view, features };
         f(&mut self.pane, &mut cx)
     }
 
     /// What the day view asks of the window.
     pub fn pane_effect(&mut self, out: day_pane::Out) -> Effect {
         if out.changed { self.last_saved = None; }
+        if self.pane.edit.is_some() { self.values_page = false; }
         // The day view's list of an entry's actions is the menu behind Strg+K (a picker's Esc comes back to it).
         if let Some(day_pane::Side { view: day_pane::SideView::Actions, entry, .. }) = self.pane.side.clone() {
             self.pane.side = None;
@@ -2793,6 +2806,9 @@ impl Form {
 
     pub fn day_key(&mut self, key: day_pane::K, mods: day_pane::Mods) -> Effect {
         if self.entry_open || self.notepad_modal() { return Effect::default(); }
+        if matches!(key, day_pane::K::PageDown | day_pane::K::PageUp) && self.pane.side.is_none() && self.pane.edit.is_none() {
+            return self.turn_day(key == day_pane::K::PageDown);
+        }
         let clear_search = mods.alt && !self.search.is_empty();
         if clear_search { self.search_edited(""); }
         self.status = None;

@@ -7,11 +7,11 @@ import { NotepadEditor, NotepadChoiceRow, NotepadMarkdownRow, NotepadTableRow, N
 export { NotepadChoiceRow, NotepadMarkdownRow, NotepadTableRow, NotepadTool, NotepadIndent, NotepadImage, NotepadLabels }
 import { Theme } from "theme.slint";
 export { Theme }
-import { Blot, Star, KeyFace } from "flourish.slint";
+import { Blot, Star } from "flourish.slint";
 export { SettingsWindow, SettingsRow, SettingsLabels, SettingsCategory, PreferenceKey, RowControl, PickerColor } from "shortcuts.slint";
 import { Calendar, CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket } from "calendar.slint";
 export { CalBand, CalBlock, CalChip, CalLane, CalTick, CalTicket }
-import { Footer, FooterHint, KeyCaps, KeyIcons } from "footer.slint";
+import { Footer, FooterHint, KeyCaps, KeycapFace, KeyIcons } from "footer.slint";
 export { FooterHint, KeyIcons }
 import { ActionPopover, MenuRow, SideRow, MonthCell } from "actions.slint";
 export { MenuRow, SideRow, MonthCell }
@@ -51,7 +51,8 @@ export struct SentenceLine { label: string, has-icon: bool, icon: image, parts: 
 // A line of the day view. kind: 0 a section's heading, 1 an entry, 3 an activity, 4 a quiet empty line, 5 the day's title,
 // 6 a timer of another day, 7 the dials. `item` is what the keyboard and the mouse choose (-1 none).
 // `detail`: the entry's time, the heading's count, the activity's minutes.
-export struct DialCell { color: color, raw: int, low: int, high: int, item: int, label: string, value: string, image: image, selected: bool }
+import { DialCell, DayChart } from "day-chart.slint";
+export { DialCell }
 export struct DayRow { top: length, tall: length, column: int, kind: int, item: int, label: string, detail: string, icon: image, has-tag-icon: bool, tag-icon: image, tag-name: string, has-color: bool, color: color,
     done: bool, priority: bool, trace: bool, foreign: bool, selected: bool, editing: bool, track: bool, has-timer: bool, timer-running: bool, timer-clock: string,
     // The dials' line: how many side by side, the width of each, the ring's size, the height of a line of them.
@@ -68,8 +69,14 @@ component DayHeading inherits Rectangle {
         y: Theme.day-section-top; height: parent.height - Theme.day-section-top;
         spacing: Theme.gap; alignment: start;
         Text { text: root.data.label; color: Theme.heading-color; font-family: Theme.hand-font; font-size: Theme.day-heading-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
-        Text { text: root.data.detail; color: Theme.nebula ? Theme.accent : Theme.placeholder; font-size: Theme.day-count-size; vertical-alignment: center; }
+        Text { text: root.data.detail; color: Theme.nebula ? Theme.accent : Theme.muted; font-size: Theme.day-count-size; overflow: elide; vertical-alignment: center; }
     }
+}
+
+component DayKey inherits KeycapFace {
+    border-radius: Theme.day-key-radius;
+    x: Theme.key-spot-inset; y: self.x;
+    height: Theme.accessory-height - 2 * self.y;
 }
 
 // A small square that reacts to the pointer: an icon to click.
@@ -77,19 +84,18 @@ component IconSpot inherits Rectangle {
     in property <image> icon;
     in property <color> tint: Theme.muted;
     in property <length> icon-size: Theme.day-tag-icon-size;
-    // In the journal look a round key (the day's arrows, as the app's turning keys).
     in property <bool> key;
     callback clicked;
     out property <bool> hovered: spot-touch.has-hover;
     width: Theme.day-symbol-box; height: Theme.day-symbol-box;
     border-radius: Theme.block-radius;
-    if root.key && Theme.journal: KeyFace {
-        x: Theme.key-spot-inset; y: self.x; width: parent.width - 2 * self.x; height: self.width;
-        hovered: spot-touch.has-hover; round: true;
+    if root.key && Theme.journal: DayKey {
+        width: parent.width - 2 * self.x;
+        lit: spot-touch.has-hover;
     }
     // Only the icon lights up; no box around it.
     Image { width: root.icon-size; height: root.icon-size; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        source: root.icon; colorize: root.key && Theme.journal ? Theme.key-text : spot-touch.has-hover ? Theme.strong : root.tint; }
+        source: root.icon; colorize: root.key && Theme.journal ? Theme.keycap-text : spot-touch.has-hover ? Theme.strong : root.tint; }
     spot-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.clicked(); } }
 }
 
@@ -417,6 +423,33 @@ export component Bar inherits Window {
     in property <length> day-footer-height;
     // Docked with `/Bewertung` or `/Aktivitäten`: only the bottom part (values or activities), over the whole height.
     in property <bool> day-footer-only;
+    in property <bool> day-pages;
+    in property <bool> chart-page;
+    in property <string> turn-label;
+    in property <string> chart-empty;
+    in property <[string]> chart-dates;
+    in property <int> chart-back;
+    in property <int> chart-editable;
+    in property <int> chart-selected;
+    callback turn-day(bool);
+    out property <length> turn-top: root.dock-inset - root.slide + page-scroll.content-y + Theme.line-height + Theme.border-width;
+    private property <image> sheet;
+    private property <image> empty-sheet;
+    private property <duration> turn-start;
+    out property <float> turn-progress: root.sheet.width == 0 ? 1
+        : clamp((animation-tick() - root.turn-start) / (root.chart-page ? Theme.day-turn-forward-time : Theme.day-turn-back-time), 0, 1);
+    public function begin-turn(page: image) {
+        root.turn-start = animation-tick();
+        root.sheet = page;
+    }
+    changed turn-progress => {
+        if root.turn-progress >= 1 { root.sheet = root.empty-sheet; }
+    }
+    pure callback turn-frame(image, float, bool) -> image;
+    in property <int> chart-low;
+    in property <int> chart-high;
+    out property <length> day-page-height: root.preferred-pane-height - Theme.line-height - Theme.footer-height - Theme.border-width;
+    callback chart-point(int, int, bool);
     in property <bool> day-focus-footer;
     in property <string> day-title-placeholder;
     in property <string> day-edit-text;
@@ -589,7 +622,7 @@ export component Bar inherits Window {
     property <bool> calendar-shown: root.stacked || root.form-space < root.content-width;
     property <length> stacked-height: min(root.screen-height, Theme.calendar-height * 2);
     property <length> preferred-pane-height: root.stacked
-        ? max(Theme.stacked-day-min-height, root.stacked-height * Theme.stacked-day-share)
+        ? max(root.day-pages && !root.notepad-open && !root.entry-open ? Theme.chart-min-pane : Theme.stacked-day-min-height, root.stacked-height * Theme.stacked-day-share)
         : root.docked ? Theme.dock-height : Theme.calendar-height;
     property <length> natural-pane-height: max(layout.preferred-height, root.preferred-pane-height);
     // The notepad stays on the screen: a long note scrolls inside it. The list of notes keeps the window's height (it
@@ -839,6 +872,9 @@ export component Bar inherits Window {
                             if event.text == Key.PageDown { root.form-key(8, 0); return accept; }
                             if event.text == Key.Home { root.form-key(9, 0); return accept; }
                         }
+                        if root.day-pages && !root.searching && (event.text == Key.PageDown || event.text == Key.PageUp) {
+                            root.turn-day(event.text == Key.PageDown); return accept;
+                        }
                         if event.text == Key.Tab { root.form-key(0, 0); return accept; }
                         if event.text == Key.UpArrow { root.form-key(1, 0); return accept; }
                         if event.text == Key.DownArrow { root.form-key(2, 0); return accept; }
@@ -884,8 +920,6 @@ export component Bar inherits Window {
                     // Today: an icon in the accent while today (or the period around it) is shown; elsewhere how far away it
                     // is ("in 3 d", "vor 2 Wochen"). A click goes back to today.
                     Rectangle {
-                        // In the journal look the app's star is the way back: alone while today is shown, else on a pink
-                        // key before the distance.
                         property <length> star-room: Theme.journal ? Theme.star-size + Theme.accessory-inset / 2 : 0px;
                         width: root.day-is-today ? Theme.accessory-height : day-distance.preferred-width + Theme.accessory-inset * 2 + self.star-room;
                         height: Theme.accessory-height;
@@ -893,7 +927,10 @@ export component Bar inherits Window {
                         border-radius: Theme.block-radius;
                         accessible-role: button; accessible-label: root.day-relative;
                         background: !root.day-is-today && !Theme.journal ? Theme.row-fill(false, day-touch.has-hover, day-touch.pressed) : transparent;
-                        if !root.day-is-today && Theme.journal: KeyFace { kind: 2; hovered: day-touch.has-hover; }
+                        if Theme.journal: DayKey {
+                            width: parent.width - 2 * self.x;
+                            lit: day-touch.has-hover;
+                        }
                         if root.day-is-today && !Theme.journal: Image {
                             width: Theme.label-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                             source: root.icon-today; colorize: Theme.accent;
@@ -906,7 +943,7 @@ export component Bar inherits Window {
                             visible: !root.day-is-today;
                             x: parent.star-room + Theme.accessory-inset; width: self.preferred-width;
                             height: parent.height;
-                            text: root.day-relative; color: Theme.journal ? Theme.key-text : day-touch.has-hover ? Theme.text : Theme.muted;
+                            text: root.day-relative; color: Theme.journal ? Theme.keycap-text : day-touch.has-hover ? Theme.text : Theme.muted;
                             font-family: Theme.hand-font; font-size: Theme.row-size; font-weight: Theme.heading-weight;
                             horizontal-alignment: center; vertical-alignment: center;
                         }
@@ -918,7 +955,7 @@ export component Bar inherits Window {
                         height: Theme.accessory-height; y: (parent.height - self.height) / 2;
                         width: view-words.preferred-width;
                         border-radius: Theme.block-radius;
-                        background: view-touch.has-hover ? Theme.hover : transparent;
+                        background: view-touch.has-hover && !Theme.journal ? Theme.hover : transparent;
                         accessible-role: button; accessible-label: root.view-switch-label;
                         // Only over the words, not their inset at the edges: there the views opened without a word to
                         // take under the pointer.
@@ -933,13 +970,15 @@ export component Bar inherits Window {
                                 visible: view-touch.has-hover || i == root.view-index;
                                 width: self.visible ? view-word.preferred-width + Theme.accessory-inset : 0px;
                                 border-radius: Theme.block-radius;
-                                background: i == root.view-index && !Theme.journal ? Theme.row-selection : view-word-touch.has-hover ? Theme.hover : transparent;
-                                // The journal look: the view shown is a violet key.
-                                if i == root.view-index && Theme.journal: KeyFace { kind: 1; hovered: view-word-touch.has-hover; }
+                                background: Theme.journal ? transparent : i == root.view-index ? Theme.row-selection : view-word-touch.has-hover ? Theme.hover : transparent;
+                                if Theme.journal: DayKey {
+                                    width: parent.width - 2 * self.x;
+                                    lit: i == root.view-index || view-word-touch.has-hover;
+                                }
                                 view-word := Text {
                                     height: parent.height;
                                     text: name; font-family: Theme.hand-font; font-size: Theme.row-size; font-weight: Theme.heading-weight;
-                                    color: i == root.view-index ? (Theme.journal ? Theme.key-text : Theme.accent) : Theme.muted;
+                                    color: Theme.journal ? Theme.keycap-text : i == root.view-index ? Theme.accent : Theme.muted;
                                     horizontal-alignment: center; vertical-alignment: center;
                                 }
                                 view-word-touch := TouchArea {
@@ -1482,13 +1521,18 @@ export component Bar inherits Window {
                 }
             }
             day-footer := DayScroll {
-                interactive: !root.dragging-dial;
-                height: min(self.content-height, root.day-footer-only ? Theme.dock-height - Theme.line-height - Theme.footer-height : root.preferred-pane-height * Theme.day-footer-share);
+                interactive: !root.dragging-dial && (!root.chart-page || self.content-height > self.height);
+                height: root.chart-page ? root.day-page-height
+                    : root.day-pages ? 0px : min(self.content-height, root.day-footer-only ? Theme.dock-height - Theme.line-height - Theme.footer-height : root.preferred-pane-height * Theme.day-footer-share);
                 content-height: root.day-footer-height + Theme.day-bottom;
                 focus-y: root.day-focus-y;
                 focus-h: root.day-focus-footer ? root.day-focus-h : 0px;
                 Rectangle {
                     x: 0px; y: 0px; width: parent.width; height: root.day-footer-height;
+                    if root.chart-page && root.day-footer-rows.length == 0: Text {
+                        height: Theme.day-row-height; text: root.chart-empty; color: Theme.muted;
+                        font-size: Theme.row-size; horizontal-alignment: center; vertical-alignment: center;
+                    }
                     for row in root.day-footer-rows: Rectangle {
                         property <length> inner: parent.width - Theme.padding * 2;
                         width: row.column == 0 ? self.inner : (self.inner - Theme.gap) / 2;
@@ -1501,7 +1545,15 @@ export component Bar inherits Window {
                         if row.kind == 0: DayHeading { data: row; }
                         // The rating and the day values: round dials side by side. A click or drag on the ring sets the value
                         // by its place, the wheel steps it.
-                        if row.kind == 7: Rectangle {
+                        if row.kind == 7 && root.chart-page && row.dials.length > 0: DayChart {
+                            series: row.dials; columns: row.dial-columns; dates: root.chart-dates;
+                            selected: root.chart-selected; back: root.chart-back; editable: root.chart-editable; vertical: root.stacked;
+                            choose(item) => { root.day-click(item, 0); }
+                            low: root.chart-low; high: root.chart-high;
+                            previous: root.icon-back; next: root.icon-forward;
+                            point(back, value, write) => { root.chart-point(back, value, write); }
+                        }
+                        if row.kind == 7 && !root.chart-page: Rectangle {
                             property <int> columns: max(1, row.dial-columns);
                             for dial[i] in row.dials: Rectangle {
                                 x: mod(i, parent.columns) * (row.dial-cell + Theme.dial-spacing);
@@ -1592,6 +1644,10 @@ export component Bar inherits Window {
         Rectangle { vertical-stretch: 0.0001; min-height: 0px; }
         Footer {
             label: root.footer-label; date: root.footer-date;
+            turn-label: root.day-pages && root.footer-date ? root.turn-label : "";
+            chart-page: root.chart-page;
+            turn-icon: root.chart-page ? root.icon-back : root.icon-forward;
+            turn => { root.turn-day(!root.chart-page); }
             menu-open: root.menu-open && root.app-menu; menu-label: root.footer-menu-label;
             actions-open: (root.menu-open && !root.app-menu) || root.side-open;
             menu => { root.app-menu-clicked(); }
@@ -1602,6 +1658,12 @@ export component Bar inherits Window {
             success-icon: root.icon-success; error-icon: root.icon-error;
             action(which) => { root.footer-action(which); }
         }
+    }
+    // Only the outgoing sheet is rasterized. The new page underneath stays live.
+    if root.turn-progress < 1 && root.day-pages && !root.entry-open && !root.notepad-open && !root.searching: Image {
+        x: 0px; y: Theme.line-height + Theme.border-width; width: root.form-space; height: root.day-page-height;
+        image-fit: fill;
+        source: root.turn-frame(root.sheet, root.turn-progress, root.chart-page);
     }
     // A template's title with gaps: its words, and each gap a field of its own (Tab goes on to the next).
     fill-line := Rectangle {

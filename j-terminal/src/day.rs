@@ -228,6 +228,11 @@ pub(crate) fn tag_indices(tags: &[journal_core::storage::Tag], query: &str) -> V
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cell { pub label: String, pub date: NaiveDate, pub in_month: bool, pub today: bool, pub cursor: bool, pub picked: bool, pub own: bool, pub pending: bool, pub disabled: bool }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page { Combined, Entries, Chart }
+
+pub const EDIT_BACK: usize = 3;
+
 /// What the day view needs from the rest: the store and the warm data, the day shown and the clock.
 pub struct Ctx<'a> {
     pub store: Option<&'a mut Store>,
@@ -240,6 +245,7 @@ pub struct Ctx<'a> {
     /// The view shown (a day, or the week … year around `date`) and what it shows (F1 → Funktionen).
     pub view: View,
     pub features: Features,
+    pub page: Page,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,6 +255,8 @@ pub struct DayPane {
     pub side: Option<Side>,
     /// The panel's text (an icon search, a description).
     pub side_text: String,
+    /// None selects a series. Some(0) edits the day shown, Some(1..=3) a previous day.
+    chart_back: Option<usize>,
     /// Digits typed on a dial or an activity.
     typed: String,
     pub message: Option<(String, bool)>,
@@ -334,7 +342,20 @@ impl DayPane {
             Some(snapshot) => day_view::Source { own: own.as_ref(), days: &snapshot.days, tags: &snapshot.tags, period: &snapshot.period, timers: &timers, now: cx.now, calendar: &calendar },
             None => day_view::Source { own: own.as_ref(), days: &empty.0, tags: &empty.1, period: &empty.2, timers: &timers, now: cx.now, calendar: &calendar },
         };
-        day_view::build(&source, cx.date, cx.today, cx.language, cx.view, &cx.features)
+        let mut view = day_view::build(&source, cx.date, cx.today, cx.language, cx.view, &cx.features);
+        if cx.page == Page::Entries { view.rows.retain(|row| row.kind != RowKind::Timer); }
+        if cx.page == Page::Chart {
+            // Keep timers of other days with the activities, including in the keyboard order.
+            view.rows.sort_by_key(|row| row.kind == RowKind::Timer);
+            if !view.rows.iter().any(|row| !row.dials.is_empty()) {
+                view.rows.retain(|row| row.kind != RowKind::Dials && row.icon != "gauge");
+            }
+            let axis = view.chart_range();
+            for dial in view.rows.iter_mut().flat_map(|row| &mut row.dials) {
+                dial.chart(source.period, cx.date, self.chart_back.unwrap_or_default(), axis);
+            }
+        }
+        view
     }
 
     fn items(&self, cx: &Ctx) -> Vec<Item> { self.plain_view(cx).items() }
@@ -377,13 +398,17 @@ impl DayPane {
 
     /// ↓ from the search bar: the first line (or the given one).
     pub fn enter(&mut self, cx: &Ctx) -> Out {
+        self.chart_back = None;
         self.cursor = self.items(cx).into_iter().next();
         self.typed.clear();
         Out { focus: true, ..Out::default() }
     }
 
     pub fn focus_period(&mut self, cx: &Ctx, rating: bool) -> Out {
-        self.cursor = if rating {
+        self.chart_back = None;
+        self.cursor = if rating && cx.page == Page::Chart {
+            self.items(cx).into_iter().find(|item| matches!(item, Item::Value(_)))
+        } else if rating {
             Some(Item::Value("rating".into()))
         } else {
             self.items(cx).into_iter().find(|item| matches!(item, Item::Activity(_)))
@@ -422,6 +447,28 @@ impl DayPane {
         if self.edit.is_some() { return self.edit_key(cx, key, mods); }
         if mods.alt { return self.alt_key(cx, key, mods); }
         let cursor = self.cursor.clone();
+        if let (Page::Chart, Some(Item::Value(id))) = (cx.page, &cursor) {
+            if let Some(back) = self.chart_back {
+                match key {
+                    K::Enter | K::Escape => return self.chart_focus(None),
+                    K::Tab | K::BackTab => {
+                        let older = key == K::BackTab || mods.shift;
+                        return self.chart_focus(Some(if older { (back + 1).min(EDIT_BACK) } else { back.saturating_sub(1) }));
+                    }
+                    K::Up | K::Down => {
+                        return self.step_value(cx, id, if key == K::Up { 1 } else { -1 });
+                    }
+                    _ => {}
+                }
+            } else {
+                match key {
+                    K::Enter => return self.chart_focus(Some(0)),
+                    K::Left | K::Right => return self.step(cx, if key == K::Left { -1 } else { 1 }),
+                    K::Char(_) | K::Delete | K::Backspace => return Out::default(),
+                    _ => {}
+                }
+            }
+        }
         match (key, cursor) {
             (K::Up | K::BackTab, _) => self.step(cx, -1),
             (K::Tab, _) if mods.shift => self.step(cx, -1),
@@ -762,6 +809,25 @@ impl DayPane {
 
     // ----- Dials -----
 
+    pub fn chart_back(&self) -> Option<usize> { self.chart_back }
+
+    fn chart_focus(&mut self, back: Option<usize>) -> Out {
+        self.chart_back = back;
+        self.typed.clear();
+        Out { focus: true, ..Out::default() }
+    }
+
+    pub fn chart_point(&mut self, cx: &mut Ctx, back: usize, value: Option<i64>) -> Out {
+        let Some(Item::Value(id)) = self.cursor.clone() else { return Out::default() };
+        if cx.page != Page::Chart || self.chart_back.is_none() || back > EDIT_BACK { return Out::default(); }
+        let focus = self.chart_focus(Some(back));
+        let Some(value) = value else { return focus };
+        let Some(dial) = self.dial(cx, &id) else { return focus };
+        let value = value.clamp(dial.min, dial.max);
+        if dial.raw == Some(value) { return focus; }
+        self.set_value(cx, &id, Some(value))
+    }
+
     fn dial(&self, cx: &Ctx, id: &str) -> Option<day_view::Dial> {
         self.plain_view(cx).rows.into_iter().find(|row| row.kind == RowKind::Dials)?.dials.into_iter().find(|dial| dial.item == Item::Value(id.to_string()))
     }
@@ -774,7 +840,8 @@ impl DayPane {
     pub fn set_value(&mut self, cx: &mut Ctx, id: &str, value: Option<i64>) -> Out {
         let Some(dial) = self.dial(cx, id) else { return Out::default() };
         let value = value.map(|v| v.clamp(dial.min, dial.max));
-        let date = cx.date.to_string();
+        let back = if cx.page == Page::Chart { self.chart_back.unwrap_or_default() } else { 0 };
+        let date = repeat::shift(cx.date, -(back as i64)).to_string();
         let key = Self::period_key(cx);
         let day = cx.view == View::Day;
         let id = id.to_string();
@@ -956,7 +1023,9 @@ impl DayPane {
     pub fn click(&mut self, cx: &mut Ctx, item: Item, part: i32) -> Out {
         if self.edit.is_some() { if let Err(error) = self.commit(cx) { self.message = Some((error, true)); } }
         self.cursor = Some(item.clone());
+        self.chart_back = None;
         self.typed.clear();
+        if cx.page == Page::Chart && matches!(item, Item::Value(_)) { return self.chart_focus(Some(0)); }
         match (item, part) {
             (Item::Title, _) => self.start_edit(cx, EditTarget::Title),
             // The symbol or a right click: its actions (Strg+K for this entry).

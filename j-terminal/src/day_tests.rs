@@ -23,7 +23,7 @@ fn t() -> T {
 }
 
 impl T {
-    fn cx(&mut self) -> Ctx<'_> { Ctx { store: Some(&mut self.store), snapshot: Some(&mut self.snapshot), date: self.date, today: d("2026-11-19"), language: Language::De, now: self.now, view: self.view, features: self.features } }
+    fn cx(&mut self) -> Ctx<'_> { Ctx { page: Page::Combined, store: Some(&mut self.store), snapshot: Some(&mut self.snapshot), date: self.date, today: d("2026-11-19"), language: Language::De, now: self.now, view: self.view, features: self.features } }
     fn key(&mut self, key: K, mods: Mods) -> Out { let mut pane = std::mem::take(&mut self.pane); let out = { let mut cx = self.cx(); pane.key(&mut cx, key, mods) }; self.pane = pane; out }
     fn press(&mut self, key: K) -> Out { self.key(key, Mods::default()) }
     fn alt(&mut self, c: char) -> Out { self.key(K::Char(c), ALT) }

@@ -1,0 +1,207 @@
+import { Theme } from "theme.slint";
+import { KeycapFace } from "footer.slint";
+
+export struct DialCell {
+    color: color, raw: int, low: int, high: int, item: int, label: string,
+    value: string, image: image, selected: bool, history: [float],
+}
+
+// Series share a numeric axis. Missing samples (-1) break the line.
+component Curve inherits Rectangle {
+    in property <DialCell> series;
+    in property <bool> vertical;
+    in property <int> current;
+    pure function px(i: int) -> float {
+        return self.width / 1px * (self.vertical ? self.series.history[i] : i / (self.series.history.length - 1));
+    }
+    pure function py(i: int) -> float {
+        return self.height / 1px * (self.vertical ? i / (self.series.history.length - 1) : 1 - self.series.history[i]);
+    }
+    for value[i] in root.series.history: Rectangle {
+        if i > 0 && value >= 0 && root.series.history[i - 1] >= 0: Path {
+            x: 0; y: 0; width: root.width; height: root.height;
+            viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: root.series.color;
+            stroke-width: root.series.selected ? Theme.analysis-chart-stroke : Theme.analysis-point-stroke;
+            MoveTo { x: root.px(i - 1); y: root.py(i - 1); }
+            LineTo { x: root.px(i); y: root.py(i); }
+        }
+        if value >= 0: Rectangle {
+            property <bool> cross: i == root.current;
+            width: self.cross ? Theme.chart-cross : Theme.chart-point; height: self.width;
+            x: root.px(i) * 1px - self.width / 2; y: root.py(i) * 1px - self.height / 2;
+            border-radius: self.width / 2; background: Theme.background;
+            if !self.cross: Rectangle {
+                border-radius: self.width / 2; border-width: Theme.analysis-chart-stroke;
+                border-color: root.series.color; background: root.series.selected ? root.series.color : Theme.background;
+            }
+            if self.cross: Path {
+                width: parent.width; height: parent.height; viewbox-width: 12; viewbox-height: 12;
+                stroke: root.series.color; stroke-width: Theme.analysis-chart-stroke;
+                MoveTo { x: 1; y: 1; } LineTo { x: 11; y: 11; }
+                MoveTo { x: 1; y: 11; } LineTo { x: 11; y: 1; }
+            }
+        }
+    }
+}
+
+export component DayChart inherits Rectangle {
+    in property <[DialCell]> series;
+    in property <[string]> dates;
+    in property <int> columns;
+    in property <int> selected;
+    in property <int> back;
+    in property <int> editable;
+    in property <bool> vertical;
+    callback choose(int);
+    in property <int> low;
+    in property <int> high;
+    callback point(int, int, bool);
+    property <int> current: root.dates.length - 1 - max(0, root.back);
+    property <DialCell> active: root.series[max(0, root.selected)];
+    // Keep the plot and activity list in place even with many scales.
+    in property <image> previous;
+    in property <image> next;
+    property <length> min-plot: vertical ? Theme.chart-min-vertical : Theme.chart-min-plot;
+    property <int> rows: max(1, min(ceil(series.length / columns), floor((self.height - min-plot) / Theme.chart-key-height)));
+    property <int> capacity: rows * columns;
+    property <length> key-space: rows * Theme.chart-key-height;
+    property <length> inset: series.length > capacity ? Theme.chart-key-arrow : 0px;
+    property <int> first: 0;
+    function reveal-selection() {
+        self.first = floor(max(0, self.selected) / self.capacity) * self.capacity;
+    }
+    init => { root.reveal-selection(); }
+    changed selected => { root.reveal-selection(); }
+    changed capacity => { root.reveal-selection(); }
+    changed series => { if root.first >= root.series.length { root.reveal-selection(); } }
+    for forward in [false, true]: TouchArea {
+        visible: root.inset > 0px;
+        x: forward ? root.width - self.width : 0px; y: 0px;
+        width: root.inset; height: root.key-space;
+        enabled: forward ? root.first + root.capacity < root.series.length : root.first > 0;
+        mouse-cursor: MouseCursor.pointer;
+        Image {
+            width: Theme.day-tag-icon-size; height: self.width;
+            source: forward ? root.next : root.previous;
+            colorize: parent.enabled ? Theme.strong : Theme.divider;
+        }
+        clicked => { root.first += forward ? root.capacity : -root.capacity; }
+    }
+    for dial[i] in root.series: Rectangle {
+        visible: i >= root.first && i < root.first + root.capacity;
+        property <length> step: (root.width - 2 * root.inset + Theme.gap) / root.columns;
+        x: root.inset + mod(i, root.columns) * self.step; width: self.step - Theme.gap;
+        y: Theme.calendar-gap + floor((i - root.first) / root.columns) * Theme.chart-key-height;
+        height: Theme.chart-key-height - Theme.calendar-gap;
+        background: Theme.journal ? transparent : dial.selected ? dial.color.with-alpha(Theme.chart-wash) : key.has-hover ? Theme.hover : Theme.analysis-box;
+        border-width: dial.selected && !Theme.journal ? Theme.border-width : 0px;
+        border-color: root.back >= 0 ? dial.color : Theme.divider;
+        border-radius: Theme.block-radius;
+        if Theme.journal: KeycapFace {
+            border-radius: Theme.day-key-radius;
+            lit: dial.selected || key.has-hover;
+            border-color: dial.selected && root.back >= 0 ? dial.color : Theme.keycap-border;
+        }
+        Rectangle {
+            x: Theme.gap; y: (parent.height - self.height) / 2;
+            width: Theme.analysis-legend-dot; height: self.width; border-radius: self.width / 2; background: dial.color;
+        }
+        HorizontalLayout {
+            padding-left: 2 * Theme.gap + Theme.analysis-legend-dot; padding-right: Theme.gap; spacing: Theme.gap;
+            Text { text: dial.label; color: Theme.journal ? Theme.keycap-text : Theme.strong;
+                font-family: Theme.journal ? Theme.hand-font : Theme.ui-font; font-weight: Theme.journal ? Theme.heading-weight : Theme.weight-normal;
+                font-size: Theme.row-size; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: dial.value; color: Theme.journal ? Theme.keycap-text : Theme.strong; font-family: Theme.journal ? Theme.hand-font : Theme.write-font; font-size: Theme.row-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
+        }
+        key := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.choose(dial.item); } }
+    }
+    Rectangle {
+        y: root.key-space + Theme.gap; height: root.height - self.y;
+        background: Theme.analysis-box; border-radius: Theme.analysis-box-radius;
+        plot := Rectangle {
+            x: Theme.chart-axis-width + Theme.gap;
+            y: root.vertical ? Theme.chart-axis-height + Theme.gap : Theme.padding;
+            width: parent.width - self.x - Theme.chart-axis-width / 2 - Theme.calendar-gap;
+            height: parent.height - self.y - (root.vertical ? Theme.padding : Theme.chart-axis-height + Theme.gap);
+            // Use whole-number labels and include both ends, also on short or odd scales.
+            property <int> intervals: min(root.high - root.low, (root.vertical ? self.width : self.height) < Theme.chart-dense-axis
+                ? 2 : mod(root.high - root.low, 6) == 0 ? 6 : 5);
+            for i in [0, 1, 2, 3, 4, 5, 6]: Rectangle {
+                visible: i <= plot.intervals;
+                property <int> value: root.low + round(i * (root.high - root.low) / max(1, plot.intervals));
+                property <float> tick: (self.value - root.low) / max(1, root.high - root.low);
+                x: root.vertical ? tick * plot.width : 0px;
+                y: root.vertical ? 0px : (1 - tick) * plot.height;
+                width: root.vertical ? Theme.border-width : plot.width;
+                height: root.vertical ? plot.height : Theme.border-width;
+                background: Theme.divider;
+                Text {
+                    x: root.vertical ? -self.width / 2 : -self.width - Theme.gap;
+                    y: root.vertical ? -self.height - Theme.calendar-gap : -self.height / 2;
+                    width: Theme.chart-axis-width; height: Theme.chart-axis-height;
+                    text: "\{parent.value}";
+                    horizontal-alignment: root.vertical ? center : right; vertical-alignment: center;
+                    font-size: Theme.small-size; color: Theme.muted;
+                }
+            }
+            for date[i] in root.dates: Rectangle {
+                property <float> position: i / (root.dates.length - 1);
+                property <bool> chosen: i == root.current;
+                property <length> breadth: self.chosen ? Theme.chart-guide-size : Theme.border-width;
+                x: root.vertical ? 0px : self.position * plot.width - self.breadth / 2;
+                y: root.vertical ? self.position * plot.height - self.breadth / 2 : 0px;
+                width: root.vertical ? plot.width : self.breadth;
+                height: root.vertical ? self.breadth : plot.height;
+                background: self.chosen ? root.active.color.with-alpha(Theme.chart-wash) : Theme.divider;
+                Text {
+                    x: root.vertical ? -self.width - Theme.calendar-gap : (parent.width - self.width) / 2;
+                    y: root.vertical ? (parent.height - self.height) / 2 : plot.height + Theme.calendar-gap;
+                    width: Theme.chart-axis-width; height: Theme.chart-axis-height;
+                    text: date; color: parent.chosen ? Theme.strong : Theme.muted;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    font-size: Theme.small-size; font-weight: parent.chosen ? Theme.heading-weight : Theme.weight-normal;
+                    TouchArea {
+                        enabled: root.back >= 0 && root.dates.length - 1 - i <= root.editable;
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.point(root.dates.length - 1 - i, 0, false); }
+                    }
+                }
+            }
+            for dial in root.series: Curve {
+                visible: !dial.selected; series: dial; current: root.current; vertical: root.vertical;
+                opacity: root.selected >= 0 ? Theme.chart-faint : 1;
+            }
+            if root.selected >= 0: Curve { series: root.active; current: root.current; vertical: root.vertical; }
+            aim := TouchArea {
+                x: -Theme.gap; y: self.x; width: plot.width - 2 * self.x; height: plot.height - 2 * self.y;
+                property <float> fx: clamp((self.mouse-x + self.x) / plot.width, 0, 1);
+                property <float> fy: clamp((self.mouse-y + self.y) / plot.height, 0, 1);
+                property <int> back: round((1 - (root.vertical ? self.fy : self.fx)) * (root.dates.length - 1));
+                // Snap the guide and the saved value to the same legal step on the common axis.
+                property <int> value: clamp(root.low + round((root.vertical ? self.fx : 1 - self.fy)
+                    * (root.high - root.low)), root.active.low, root.active.high);
+                property <float> fraction: (self.value - root.low) / max(1, root.high - root.low);
+                property <bool> allowed: root.back >= 0 && self.back <= root.editable;
+                enabled: root.back >= 0;
+                mouse-cursor: self.allowed ? MouseCursor.crosshair : MouseCursor.default;
+                clicked => { if self.allowed { root.point(self.back, self.value, true); } }
+            }
+            if aim.has-hover && aim.allowed: Rectangle {
+                x: root.vertical ? aim.fraction * plot.width : 0px; y: root.vertical ? 0px : (1 - aim.fraction) * plot.height;
+                width: root.vertical ? Theme.border-width : plot.width; height: root.vertical ? plot.height : Theme.border-width;
+                background: root.active.color;
+                Rectangle {
+                    width: Theme.chart-axis-width; height: Theme.chart-axis-height; border-radius: Theme.block-radius;
+                    x: root.vertical ? -self.width / 2 : -self.width - Theme.calendar-gap;
+                    y: root.vertical ? -self.height - Theme.calendar-gap : -self.height / 2;
+                    background: Theme.background; border-color: root.active.color; border-width: Theme.border-width;
+                    Text {
+                        text: "\{aim.value}";
+                        font-size: Theme.small-size; color: Theme.strong; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

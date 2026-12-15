@@ -9,9 +9,33 @@ impl Form {
         let now = if self.fixed_clock { self.clock_ms } else { day_pane::Ctx::clock() };
         let features = self.preferences.features;
         let cx = day_pane::Ctx { store: self.journal.as_mut().map(|journal| &mut journal.store), snapshot: self.snapshot.as_mut(), date, today: date,
-            language: self.language, now, view: crate::features::View::Day, features };
+            language: self.language, now, page: day_pane::Page::Combined, view: crate::features::View::Day, features };
         DayPane::default().view(&cx).rows.into_iter()
             .find(|row| row.kind == crate::day_view::RowKind::Dials).map(|row| row.dials).unwrap_or_default()
+    }
+
+    pub fn day_page(&self) -> day_pane::Page {
+        use crate::features::{Module, View};
+        let on = |m| self.preferences.features.has(View::Day, m);
+        if !self.preferences.day_pages || self.view != View::Day
+            || ![Module::Title, Module::Note, Module::Entries].into_iter().any(on)
+            || ![Module::Rating, Module::Scales, Module::Activities].into_iter().any(on) {
+            day_pane::Page::Combined
+        } else if self.values_page { day_pane::Page::Chart } else { day_pane::Page::Entries }
+    }
+
+    pub fn turn_day(&mut self, values: bool) -> Effect {
+        if self.day_page() == day_pane::Page::Combined || self.values_page == values
+            || self.pane.edit.is_some() || self.pane.side.is_some() || self.searching()
+            || self.options.is_some() || self.entry_open || self.notepad_modal() { return Effect::default(); }
+        self.browse = None;
+        self.values_page = values;
+        self.pane.reset();
+        let effect = if values {
+            let out = self.with_pane(|pane, cx| pane.enter(cx));
+            self.pane_effect(out)
+        } else { Effect { focus: Some(Pane::Search), ..Effect::default() } };
+        Effect { turn_page: true, ..effect }
     }
 
     /// The features the day view works with: with the terminal docked at the top, a day shows one part at a time
@@ -20,11 +44,15 @@ impl Form {
     pub(super) fn pane_features(&self) -> crate::features::Features {
         use crate::features::{Module, View};
         let features = self.preferences.features;
-        if self.preferences.style != crate::settings::TerminalStyle::Docked { return features; }
-        let off: &[Module] = match self.dock_part {
-            DockPart::Entries => &[Module::Rating, Module::Scales, Module::Activities],
-            DockPart::Values => &[Module::Title, Module::Entries, Module::Activities, Module::Note],
-            DockPart::Activities => &[Module::Title, Module::Entries, Module::Rating, Module::Scales, Module::Note],
+        let off: &[Module] = match self.day_page() {
+            day_pane::Page::Chart => &[Module::Title, Module::Entries, Module::Note],
+            day_pane::Page::Entries => &[Module::Rating, Module::Scales, Module::Activities],
+            day_pane::Page::Combined if self.preferences.style != crate::settings::TerminalStyle::Docked => return features,
+            day_pane::Page::Combined => match self.dock_part {
+                DockPart::Entries => &[Module::Rating, Module::Scales, Module::Activities],
+                DockPart::Values => &[Module::Title, Module::Entries, Module::Activities, Module::Note],
+                DockPart::Activities => &[Module::Title, Module::Entries, Module::Rating, Module::Scales, Module::Note],
+            },
         };
         off.iter().fold(features, |features, module| features.with_module(View::Day, *module, false))
     }

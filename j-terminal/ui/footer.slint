@@ -11,6 +11,15 @@ export global KeyIcons {
     in-out property <image> shift;
 }
 
+export component KeycapFace inherits Rectangle {
+    in property <bool> lit;
+    border-radius: Theme.keycap-radius;
+    border-width: Theme.border-width;
+    background: root.lit ? Theme.keycap-lit-background : Theme.keycap-background;
+    border-color: Theme.keycap-border;
+    drop-shadow-color: Theme.keycap-shadow; drop-shadow-offset-y: Theme.keycap-shadow-y;
+}
+
 // Keys as caps, one per key, as Raycast shows them.
 export component KeyCaps inherits HorizontalLayout {
     in property <[string]> caps;
@@ -19,17 +28,13 @@ export component KeyCaps inherits HorizontalLayout {
     in property <bool> small;
     spacing: Theme.keycap-gap;
     alignment: end;
-    for cap in root.caps: Rectangle {
+    for cap in root.caps: KeycapFace {
         property <bool> symbol: cap == "↵" || cap == "⇧";
         property <length> least: root.small ? Theme.keycap-small-height : Theme.keycap-min-width;
         width: self.symbol ? self.least : max(self.least, cap-text.preferred-width + Theme.keycap-inset * 2);
         height: root.small ? Theme.keycap-small-height : Theme.keycap-height;
         y: (parent.height - self.height) / 2;
-        border-radius: Theme.keycap-radius;
-        border-width: Theme.border-width;
-        background: root.lit ? Theme.keycap-lit-background : Theme.keycap-background;
-        border-color: Theme.keycap-border;
-        drop-shadow-color: Theme.keycap-shadow; drop-shadow-offset-y: Theme.keycap-shadow-y;
+        lit: root.lit;
         if cap == "↵" || cap == "⇧": Image {
             width: root.small ? Theme.keycap-small-size : Theme.keycap-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             source: cap == "↵" ? KeyIcons.enter : KeyIcons.shift; colorize: root.lit ? Theme.strong : Theme.keycap-text;
@@ -46,6 +51,11 @@ export component KeyCaps inherits HorizontalLayout {
 // (Strg+K) at the right, each with its keys. A click does the same as the keys.
 export component Footer inherits Rectangle {
     in property <bool> date;
+    in property <string> turn-label;
+    in property <bool> chart-page;
+    in property <image> turn-icon;
+    callback turn();
+    private property <bool> paging: root.turn-label != "";
     in property <bool> menu-open;
     in property <bool> actions-open;
     in property <string> menu-label;
@@ -125,14 +135,50 @@ export component Footer inherits Rectangle {
                 source: root.toast-is-error ? root.error-icon : root.success-icon;
                 colorize: root.toast-is-error ? root.error-ink : root.success-ink;
             }
-            status := Text {
-                font-family: Theme.nebula ? Theme.write-font : Theme.ui-font;
-                text: root.showing-toast ? root.toast : root.label;
-                color: root.showing-toast ? (root.toast-is-error ? root.error-ink : Theme.nebula ? root.success-ink : Theme.text) : root.ink;
-                font-size: root.date && !root.showing-toast ? Theme.footer-date-size : Theme.footer-size;
-                vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
-                // The whole message while the pointer is on it.
-                status-touch := TouchArea {}
+            // Use the date's space for navigation. Keep the arrow available even during a notice.
+            Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.footer-hint-height; y: (parent.height - self.height) / 2;
+                preferred-width: status-row.preferred-width;
+                min-width: status-row.min-width;
+                border-radius: Theme.block-radius;
+                background: root.paging && status-touch.has-hover ? (Theme.nebula ? Theme.nebula-footer-hover : Theme.hover) : transparent;
+                if root.paging: Rectangle {
+                    accessible-role: button; accessible-label: root.turn-label;
+                    accessible-action-default => { root.turn(); }
+                }
+                status-row := HorizontalLayout {
+                    spacing: Theme.footer-gap;
+                    if root.paging && root.chart-page: Image {
+                        source: root.turn-icon; width: Theme.footer-icon-size;
+                        colorize: Theme.nebula ? Theme.nebula-prompt : Theme.accent;
+                    }
+                    status := Text {
+                        font-family: Theme.nebula ? Theme.write-font : Theme.ui-font;
+                        text: root.showing-toast ? root.toast : root.paging ? root.turn-label : root.label;
+                        color: root.showing-toast ? (root.toast-is-error ? root.error-ink : Theme.nebula ? root.success-ink : Theme.text)
+                            : root.paging && !Theme.nebula ? Theme.strong : root.ink;
+                        font-size: root.date && !root.showing-toast ? Theme.footer-date-size : Theme.footer-size;
+                        font-weight: root.paging && !root.showing-toast ? Theme.heading-weight : Theme.weight-normal;
+                        vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                    }
+                    if root.paging: HorizontalLayout {
+                        spacing: Theme.keycap-gap;
+                        for index in [0, 1]: Rectangle {
+                            width: Theme.chart-point; height: self.width; y: (parent.height - self.height) / 2;
+                            border-radius: self.width / 2;
+                            background: (index == 1) == root.chart-page ? (Theme.nebula ? Theme.nebula-prompt : Theme.accent) : Theme.nebula ? root.ink : Theme.placeholder;
+                        }
+                    }
+                    if root.paging && !root.chart-page: Image {
+                        source: root.turn-icon; width: Theme.footer-icon-size;
+                        colorize: Theme.nebula ? Theme.nebula-prompt : Theme.accent;
+                    }
+                }
+                status-touch := TouchArea {
+                    mouse-cursor: root.paging ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => { if root.paging { root.turn(); } }
+                }
             }
         }
         if root.create-icons.length > 0: HorizontalLayout {
@@ -173,11 +219,11 @@ export component Footer inherits Rectangle {
         }
     }
     // The full footer text on hover when space is tight.
-    if status-touch.has-hover && status.preferred-width > status.width: Rectangle {
+    if status-touch.has-hover && ((root.paging && !root.showing-toast) || status.preferred-width > status.width): Rectangle {
         x: Theme.gap; y: -self.height - Theme.calendar-gap; width: min(root.width - Theme.gap * 2, whole.preferred-width + Theme.gap * 2);
         height: whole.preferred-height + Theme.gap;
         background: Theme.popover-background; border-radius: Theme.block-radius; border-width: Theme.popover-border-width; border-color: Theme.popover-border;
         drop-shadow-color: Theme.journal ? Theme.popover-shadow : transparent; drop-shadow-offset-x: Theme.popover-shadow-x; drop-shadow-offset-y: Theme.flat-shadow-y;
-        whole := Text { x: Theme.gap; width: parent.width - Theme.gap * 2; text: status.text; color: Theme.nebula ? Theme.popup-text : status.color; font-size: Theme.footer-size; wrap: word-wrap; vertical-alignment: center; }
+        whole := Text { x: Theme.gap; width: parent.width - Theme.gap * 2; text: root.paging && !root.showing-toast ? root.label : status.text; color: Theme.nebula ? Theme.popup-text : status.color; font-size: Theme.footer-size; wrap: word-wrap; vertical-alignment: center; }
     }
 }

@@ -197,6 +197,8 @@ pub enum RowKind {
     Note,
 }
 
+pub const CHART_DAYS: usize = 7;
+
 /// A dial: the rating or a day value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dial {
@@ -209,9 +211,33 @@ pub struct Dial {
     pub max: i64,
     /// How far the ring is filled (0–1); none without a value.
     pub fill: Option<f32>,
+    /// Normalized to the shared axis, oldest day first. Only populated on the chart page.
+    pub history: Option<[Option<f32>; CHART_DAYS]>,
     pub color: Rgb,
     /// The keyboard is on it.
     pub selected: bool,
+}
+
+impl Dial {
+    fn display(&mut self, value: Option<f64>) {
+        let shown = value.map(|v| v.clamp(self.min as f64, self.max as f64));
+        self.value = shown.map_or_else(|| "–".into(), number);
+        self.raw = shown.map(|v| v.round() as i64);
+        self.fill = shown.map(|v| ((v - self.min as f64) / (self.max - self.min) as f64) as f32);
+    }
+
+    pub fn chart(&mut self, period: &PeriodData, date: NaiveDate, back: usize, (low, high): (i64, i64)) {
+        let Item::Value(id) = &self.item else { return };
+        let values: [_; CHART_DAYS] = std::array::from_fn(|i| {
+            let day = period.days.get(&repeat::shift(date, i as i64 + 1 - CHART_DAYS as i64).to_string())?;
+            if id == "rating" { day.rating } else { day.scales.get(id).copied() }
+        });
+        self.display(values[CHART_DAYS - 1 - back]);
+        self.history = Some(values.map(|value| value.map(|v| {
+            let clamped = v.clamp(self.min as f64, self.max as f64);
+            ((clamped - low as f64) / (high - low) as f64) as f32
+        })));
+    }
 }
 
 /// A timer's state as shown.
@@ -270,6 +296,14 @@ pub struct DayView {
 }
 
 impl DayView {
+    /// A value has the same position on every curve, even when their input limits differ.
+    pub fn chart_range(&self) -> (i64, i64) {
+        self.rows.iter().flat_map(|row| &row.dials)
+            .map(|dial| (dial.min, dial.max))
+            .reduce(|(low, high), (min, max)| (low.min(min), high.max(max)))
+            .unwrap_or((0, 10))
+    }
+
     /// The lines the keyboard walks through, in order (a line of dials gives each dial).
     pub fn items(&self) -> Vec<Item> {
         self.rows.iter().flat_map(|row| if row.kind == RowKind::Dials { row.dials.iter().map(|dial| dial.item.clone()).collect() } else { row.item.clone().into_iter().collect::<Vec<_>>() }).collect()
@@ -505,9 +539,10 @@ pub fn build(source: &Source, date: NaiveDate, today: NaiveDate, language: Langu
         rows.push(Row { icon: "gauge", ..Row::new(RowKind::Heading, if day || !has(Module::Scales) { dt.values } else { dt.period_values }) });
         let rating = period.rating.as_ref();
         let dial = |item: Item, label: &str, value: Option<f64>, (min, max): (i64, i64), color: Rgb| {
-            let shown = value.map(|value| value.clamp(min as f64, max as f64));
-            Dial { item, label: label.to_string(), value: shown.map_or_else(|| "–".into(), number), raw: shown.map(|v| v.round() as i64), min, max,
-                fill: shown.map(|value| ((value - min as f64) / (max - min) as f64) as f32), color, selected: false }
+            let mut dial = Dial { item, label: label.to_string(), value: String::new(), raw: None, min, max,
+                fill: None, history: None, color, selected: false };
+            dial.display(value);
+            dial
         };
         let mut dials = Vec::new();
         if has(Module::Rating) {

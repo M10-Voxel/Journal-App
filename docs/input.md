@@ -135,6 +135,10 @@ Esc leert die Leiste, ein weiteres Esc versteckt das Fenster. Im Formular nimmt 
 
 ## Die Tagesansicht (links, solange kein Formular offen ist)
 
+Mit **F1 → Allgemein → Darstellung → Tagesansicht → Zwei Seiten** kannst du Einträge und Bewertungen trennen. **Bild↓** öffnet die Seite mit dem Verlauf und den Aktivitäten, **Bild↑** führt zurück. Du kannst auch links in der Fußzeile auf den Namen der anderen Seite klicken. Halte den Mauszeiger darüber, um das Datum zu sehen. Unter **F1 → Allgemein → Darstellung → Blätteranimation** kannst du die Animation abschalten.
+
+Wähle mit den Pfeiltasten eine Bewertung aus und drücke **Enter** oder klicke oben auf ihren Namen. Alle Kurven verwenden dieselbe Zahlenachse. Du kannst jede Bewertung bis zur jeweiligen Obergrenze eintragen. Mit Pfeiltasten, einer Zahl oder einem Klick in den Graphen setzt du den Wert. Ein **X** zeigt die Bewertung für das ausgewählte Datum. **Umschalt+Tab** geht jeweils einen Tag zurück, höchstens drei Tage. **Tab** geht wieder vor. Die Datumsangaben sind ebenfalls anklickbar. **Entf** entfernt den Wert. **Enter** oder **Esc** bringt dich zurück zur Auswahl. Wenn du eine frühere Bewertung bearbeitest, bleiben die Aktivitäten beim ursprünglich ausgewählten Tag.
+
 Unter der Suchleiste steht der gewählte Tag, standardmäßig **heute**. Die Eintragskürzel gelten in der gesamten Tagesansicht. Du kannst etwa direkt aus der Suchleiste mit **Alt+A** eine Aufgabe, mit **Alt+E** ein Ereignis und mit **Alt+N** eine Notiz anlegen. Ein Eintragsformular oder Notizblock verwendet seine eigenen Kürzel.
 
 ```

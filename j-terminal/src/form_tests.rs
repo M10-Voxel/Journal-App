@@ -1089,6 +1089,81 @@ fn the_search_bar_comes_first_and_only_knows_its_commands() {
 }
 
 #[test]
+fn chart_edits_only_the_chosen_value_and_day() {
+    use crate::day::{K, Mods as Keys, Page};
+    use crate::day_view::Item;
+    let mut t = test();
+    let f = &mut t.form;
+    f.key(Key::Escape, NONE);
+    let db = &mut f.journal.as_mut().unwrap().store;
+    db.save_period_data(r##"{
+        "scales":[{"id":"energy","name":"Energie","min":-5,"max":15,"color":"#fb864f"},
+                  {"id":"hidden","active":false}],
+        "definitions":[{"id":"walk","name":"Gehen"}],
+        "days":{"2026-11-01":{"rating":4,"scales":{"energy":5}},
+                "2026-10-31":{"rating":8,"scales":{"energy":-5}},
+                "2026-10-28":{"rating":6}}
+    }"##).unwrap();
+    f.reload();
+    f.show_day(d("2026-11-01"));
+    f.preferences.day_pages = true;
+    assert_eq!(f.day_page(), Page::Entries);
+    assert!(!f.view().day.items().iter().any(|i| matches!(i, Item::Activity(_) | Item::Value(_))));
+    assert_eq!(f.key(Key::PageDown, NONE).focus, Some(Pane::Day));
+    let chart = f.view().day;
+    assert_eq!(chart.items(), [Item::Value("rating".into()), Item::Value("energy".into()), Item::Activity("walk".into())]);
+    let dials = chart.rows.iter().flat_map(|row| &row.dials).collect::<Vec<_>>();
+    assert_eq!(chart.chart_range(), (-5, 15));
+    assert_eq!(dials[0].history.unwrap()[6], Some(0.45));
+    assert_eq!(dials[1].history.unwrap(), [None, None, None, None, None, Some(0.0), Some(0.5)]);
+    let press = |f: &mut Form, key| { f.day_key(key, Keys::default()); };
+    press(f, K::Right);
+    press(f, K::Char('9'));
+    assert_eq!(f.snapshot.as_ref().unwrap().period.days["2026-11-01"].scales["energy"], 5.0);
+    press(f, K::Enter);
+    press(f, K::Char('1'));
+    press(f, K::Char('2'));
+    f.day_key(K::Tab, Keys { shift: true, ..Default::default() });
+    press(f, K::Up);
+    for _ in 0..4 { press(f, K::BackTab); }
+    assert_eq!(f.pane.chart_back(), Some(3));
+    press(f, K::Char('-'));
+    press(f, K::Char('3'));
+    assert!(!f.with_pane(|p, cx| p.chart_point(cx, 4, Some(15))).changed);
+    press(f, K::Tab);
+    assert_eq!(f.pane.chart_back(), Some(2));
+    assert!(f.with_pane(|p, cx| p.chart_point(cx, 2, Some(10))).changed);
+    press(f, K::Escape);
+    press(f, K::Down);
+    press(f, K::Space);
+    f.reload();
+    let days = &f.snapshot.as_ref().unwrap().period.days;
+    assert_eq!(days["2026-11-01"].scales["energy"], 12.0);
+    assert_eq!(days["2026-10-31"].scales["energy"], -4.0);
+    assert_eq!(days["2026-10-30"].scales["energy"], 10.0);
+    assert_eq!(days["2026-10-29"].scales["energy"], -3.0);
+    assert!(days["2026-10-28"].scales.is_empty());
+    assert!(days["2026-11-01"].items["walk"].done);
+    assert_eq!(f.day_shown(), d("2026-11-01"));
+    press(f, K::PageUp);
+    assert_eq!(f.day_page(), Page::Entries);
+    f.search_edited("/Rating");
+    f.choose_command(0);
+    assert_eq!(f.day_page(), Page::Chart);
+    press(f, K::Enter);
+    press(f, K::BackTab);
+    press(f, K::Left);
+    assert_eq!(f.snapshot.as_ref().unwrap().period.days["2026-10-31"].rating, Some(7.0));
+    press(f, K::Delete);
+    assert_eq!(f.snapshot.as_ref().unwrap().period.days["2026-10-31"].rating, None);
+    assert_eq!(f.snapshot.as_ref().unwrap().period.days["2026-11-01"].rating, Some(4.0));
+    f.show_today();
+    assert_eq!(f.pane.chart_back(), None);
+    f.set_view(crate::features::View::Week);
+    assert_eq!(f.day_page(), Page::Combined);
+}
+
+#[test]
 fn search_actions_choose_a_day_focus_its_values_and_use_shared_history() {
     let mut t = test();
     type_in(&mut t.form, "Probe");

@@ -64,6 +64,8 @@ pub struct Preferences {
     pub reopen_after: u32,
     pub reopen_minutes: bool,
     pub orientation: Orientation,
+    pub day_pages: bool,
+    pub day_animation: bool,
     /// F1 → Funktionen: the notebook and the views with their parts (as the app's, kept here on this device).
     pub features: crate::features::Features,
     /// The switches were changed here: from then on they are J-TerminaL's own. Until then the boards follow the app
@@ -87,7 +89,7 @@ impl Default for Preferences {
         Self { start_view: StartView::Day, center_window: false, return_today: true,
             language: DisplayLanguage::Journal, keycaps: true, parse_titles: true,
             week_numbers: true, weekends: true, now_line: true, edit_notes: false, calendar_label_width: None,
-            notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto,
+            notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto, day_pages: false, day_animation: true,
             features: crate::features::Features::default(), features_set: false,
             sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
             info_bar: crate::infobar::Prefs::default(), style: TerminalStyle::Window, dock_slot: crate::infobar::Slot::Center,
@@ -153,6 +155,8 @@ impl Preferences {
             PreferenceKey::NoteMode => self.edit_notes.into(),
             PreferenceKey::Reopen => self.reopen_stay.into(),
             PreferenceKey::Orientation => self.orientation as i32,
+            PreferenceKey::DayPages => self.day_pages.into(),
+            PreferenceKey::DayAnimation => self.day_animation.into(),
             PreferenceKey::ReopenAfter => self.reopen_after as i32,
             PreferenceKey::ReopenUnit => self.reopen_minutes.into(),
             PreferenceKey::SyncMoment => self.sync_moment.index() as i32,
@@ -181,6 +185,8 @@ impl Preferences {
             K::Look => self.look = *Look::ALL.get(usize::try_from(index).ok()?)?,
             _ if !(0..=1).contains(&index) => return None,
             K::WindowPosition => self.center_window = checked,
+            K::DayPages => self.day_pages = checked,
+            K::DayAnimation => self.day_animation = checked,
             K::ReturnToday => self.return_today = checked,
             K::Keycaps => self.keycaps = checked,
             K::ParseTitles => self.parse_titles = checked,
@@ -275,6 +281,7 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
         for option in group.options {
             // How long it stays only matters while it stays at all; where it docks only while it docks.
             if matches!(option.key, PreferenceKey::ReopenAfter | PreferenceKey::ReopenUnit) && !prefs.reopen_stay { continue; }
+            if option.key == PreferenceKey::DayAnimation && !prefs.day_pages { continue; }
             if option.key == PreferenceKey::DockSlot && prefs.style != TerminalStyle::Docked { continue; }
             // The window's position and look only matter as a window.
             if matches!(option.key, PreferenceKey::WindowPosition | PreferenceKey::Look) && prefs.style == TerminalStyle::Docked { continue; }
