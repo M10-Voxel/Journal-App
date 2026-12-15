@@ -493,6 +493,58 @@ export global Theme {
     out property <length> settings-entry-height: 34px;
     out property <length> settings-resize-border: 4px;
     out property <duration> settings-switch-time: 100ms;
+    // The controls after the Journal app's settings (settings.css there): small uppercase section heads, a segmented
+    // control for a few short choices (the chosen one raised out of its track), check boxes for a view's parts, cards
+    // for the designs, a muted look for what cannot be changed.
+    out property <length> settings-section-size: 11px;
+    out property <length> settings-section-spacing: 0.7px;
+    out property <int> settings-section-weight: 600;
+    out property <length> settings-segment-height: 26px;
+    out property <length> settings-segment-inset: 2px;
+    out property <length> settings-segment-pad: 12px;
+    out property <length> settings-segment-size: 12px;
+    out property <length> settings-segment-radius: nebula ? 0px : 8px;
+    out property <length> settings-segment-inner-radius: nebula ? 0px : 6px;
+    out property <color> settings-segment-track: #2c2c2c;
+    out property <color> settings-segment-edge: #3a3a3a;
+    out property <color> settings-segment-on: #4a4a4a;
+    out property <color> settings-segment-hover: #383838;
+    out property <length> settings-amount-gap: 10px;
+    out property <length> settings-step-width: 22px;
+    out property <length> settings-check-size: 14px;
+    out property <length> settings-check-radius: nebula ? 0px : 3px;
+    out property <length> settings-check-gap: 10px;
+    out property <length> settings-check-indent: 12px;
+    out property <length> settings-check-stroke: 1.6px;
+    out property <length> settings-module-height: 40px;
+    out property <float> settings-disabled-opacity: 0.45;
+    out property <length> settings-swatch-size: 14px;
+    out property <length> settings-swatch-radius: nebula ? 0px : 3px;
+    // The design cards: a sample of each look (paper, ink, its type, three dots in its accents), title and note below.
+    out property <length> settings-card-gap: 10px;
+    out property <length> settings-card-pad: 12px;
+    out property <length> settings-card-min-width: 150px;
+    out property <length> settings-card-height: 118px;
+    out property <length> settings-card-sample-height: 38px;
+    out property <length> settings-card-sample-size: 22px;
+    out property <length> settings-card-dot: 13px;
+    out property <length> settings-card-title-size: 13px;
+    out property <length> settings-card-note-size: 11.5px;
+    out property <length> settings-card-outline: 1.5px;
+    out property <color> settings-card-background: #2a2a2a;
+    out property <color> settings-card-hover: #303030;
+    out property <color> settings-card-edge: #383838;
+    out property <color> settings-card-chosen: #827663;
+    out property <color> settings-card-chosen-fill: #8276631a;
+    // Raycast, Journal, Journal at night, Nebula (as `look`): their surface, ink, type and accents.
+    out property <[color]> settings-look-paper: [#1c1c1e, #f5f2fb, #15111f, #050505];
+    out property <[color]> settings-look-ink: [#e4e4e4, #2b2140, #ddd6ee, #dadada];
+    out property <[color]> settings-look-edge: [#ffffff1f, #2b2140, #ddd6ee, #56525c];
+    out property <[color]> settings-look-first: [#569eff, #6246b8, #a28ff0, nebula-primary];
+    out property <[color]> settings-look-second: [#f0a24a, #e48aa8, #e895b2, #ffb86b];
+    out property <[color]> settings-look-third: [#6fd08a, #7cc7b2, #7fcdb6, #7cf5c4];
+    out property <[string]> settings-look-font: ["IBM Plex Sans", "Mali", "Mali", "Space Mono"];
+    out property <[bool]> settings-look-square: [false, false, false, true];
 
     // ── The form: a line per piece ──
     out property <length> form-row-height: 38px;
@@ -568,6 +620,10 @@ export global Theme {
     out property <color> day-fold-light: strong.mix(background, look == 1 ? 0.035 : 0.29);
     out property <color> day-fold-shadow: pick(#00000085, #291e4b59, #07041199);
     out property <length> chart-key-width: 126px;
+    out property <length> chart-key-min-width: 74px;
+    out property <length> chart-key-value-width: 92px;
+    out property <length> chart-key-padding: 5px;
+    out property <length> chart-key-size: 12px;
     out property <length> chart-key-height: 32px;
     out property <length> chart-min-pane: 376px;
     out property <length> chart-compact: 320px;

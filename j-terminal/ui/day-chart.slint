@@ -90,8 +90,14 @@ export component DayChart inherits Rectangle {
     }
     for dial[i] in root.series: Rectangle {
         visible: i >= root.first && i < root.first + root.capacity;
-        property <length> step: (root.width - 2 * root.inset + Theme.gap) / root.columns;
-        x: root.inset + mod(i, root.columns) * self.step; width: self.step - Theme.gap;
+        property <bool> compact: (root.width - 2 * root.inset) / root.columns < Theme.chart-key-width;
+        property <length> pad: self.compact ? Theme.chart-key-padding : Theme.gap;
+        property <length> size: self.compact ? Theme.chart-key-size : Theme.row-size;
+        property <length> step: (root.width - 2 * root.inset + self.pad) / root.columns;
+        x: root.inset + mod(i, root.columns) * self.step; width: self.step - self.pad;
+        accessible-role: button;
+        accessible-label: dial.label + " " + dial.value;
+        accessible-action-default => { root.choose(dial.item); }
         y: Theme.calendar-gap + floor((i - root.first) / root.columns) * Theme.chart-key-height;
         height: Theme.chart-key-height - Theme.calendar-gap;
         background: Theme.journal ? transparent : dial.selected ? dial.color.with-alpha(Theme.chart-wash) : key.has-hover ? Theme.hover : Theme.analysis-box;
@@ -104,15 +110,16 @@ export component DayChart inherits Rectangle {
             border-color: dial.selected && root.back >= 0 ? dial.color : Theme.keycap-border;
         }
         Rectangle {
-            x: Theme.gap; y: (parent.height - self.height) / 2;
+            x: parent.pad; y: (parent.height - self.height) / 2;
             width: Theme.analysis-legend-dot; height: self.width; border-radius: self.width / 2; background: dial.color;
         }
         HorizontalLayout {
-            padding-left: 2 * Theme.gap + Theme.analysis-legend-dot; padding-right: Theme.gap; spacing: Theme.gap;
+            property <length> text-size: parent.size;
+            padding-left: 2 * parent.pad + Theme.analysis-legend-dot; padding-right: parent.pad; spacing: parent.pad;
             Text { text: dial.label; color: Theme.journal ? Theme.keycap-text : Theme.strong;
                 font-family: Theme.journal ? Theme.hand-font : Theme.ui-font; font-weight: Theme.journal ? Theme.heading-weight : Theme.weight-normal;
-                font-size: Theme.row-size; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-            Text { text: dial.value; color: Theme.journal ? Theme.keycap-text : Theme.strong; font-family: Theme.journal ? Theme.hand-font : Theme.write-font; font-size: Theme.row-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
+                font-size: parent.text-size; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            if self.width >= Theme.chart-key-value-width: Text { text: dial.value; color: Theme.journal ? Theme.keycap-text : Theme.strong; font-family: Theme.journal ? Theme.hand-font : Theme.write-font; font-size: parent.text-size; font-weight: Theme.heading-weight; vertical-alignment: center; }
         }
         key := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.choose(dial.item); } }
     }

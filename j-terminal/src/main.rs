@@ -113,6 +113,7 @@ struct App {
     restore_launcher: bool,
     state: form::Form,
     notice: Option<String>,
+    drive_notice: Option<String>,
     hide_timer: slint::Timer,
     /// A held key (its repeats) draws at most this often: the window keeps up instead of queueing a draw per repeat.
     draw_timer: slint::Timer,
@@ -642,29 +643,32 @@ impl App {
         infobar::edge::watch(prefs.info_bar.mouse_edge && (docked || prefs.info_bar.enabled));
     }
 
+    /// Text typed into a row's field in F1: an option of the terminal's own (`Field::Text`), else the sync page's.
     fn submit_settings_text(&mut self, id: &str, text: &str) -> String {
-        if id != settings::NEBULA_COLOR_ROW { return self.drive_submit(id, text); }
+        let Some(key) = settings::Preferences::text_option(id) else { return self.drive_submit(id, text) };
         let mut next = self.state.preferences;
-        let language = self.state.language;
-        if next.set_nebula_color(text).is_none() {
-            return texts::settings::tr(texts::settings::NEBULA_COLOR_ERROR, language).into();
-        }
-        if let Some(path) = &self.preferences_path {
-            if let Err(error) = settings::write_json(path, &next) {
-                return format!("{} {error}", texts::settings::tr(texts::settings::WRITE_ERROR, language));
-            }
-        }
-        self.state.preferences = next;
-        self.apply_dock();
-        if self.board.is_some() { self.draw_board(); }
-        self.draw();
-        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
-        String::new()
+        if let Err(invalid) = next.change_text(key, text) { return texts::settings::tr(invalid, self.state.language).into(); }
+        self.apply_preference(key, next)
     }
 
+    /// An option of F1 set from its row (a switch, a choice, a number).
     fn change_preference(&mut self, key: PreferenceKey, index: i32) -> String {
         let mut next = self.state.preferences;
         if next.change(key, index).is_none() { return String::new(); }
+        self.apply_preference(key, next)
+    }
+
+    /// Entf on an option's row in F1: back to its default (a number with its unit, a typed field emptied).
+    fn reset_preference(&mut self, key: PreferenceKey) -> String {
+        let mut next = self.state.preferences;
+        if next.reset(key).is_none() { return String::new(); }
+        self.apply_preference(key, next)
+    }
+
+    /// Keeps the preferences with the option `key` changed (`next`), then the terminal follows: drawn anew, and what
+    /// an option changes beyond that in its branch here. The error to show at the row ("" when kept).
+    fn apply_preference(&mut self, key: PreferenceKey, next: settings::Preferences) -> String {
+        if next == self.state.preferences { return String::new(); }
         if let Some(path) = &self.preferences_path {
             if let Err(error) = settings::write_json(path, &next) {
                 return format!("{} {error}", texts::settings::tr(texts::settings::WRITE_ERROR, self.state.language));
@@ -693,11 +697,12 @@ impl App {
                 });
             }
         }
-        // Another look: the window's colours at once; glass only for Raycast's (the journal paper is opaque).
-        if key == PreferenceKey::Look {
+        // Another look or Nebula's colour: the window's colours at once; glass only for Raycast's (the journal paper is
+        // opaque).
+        if matches!(key, PreferenceKey::Look | PreferenceKey::NebulaColor) {
             self.apply_dock();
             #[cfg(windows)]
-            if self.bar.window().is_visible() { configure_launcher_frame(&self.bar); }
+            if key == PreferenceKey::Look && self.bar.window().is_visible() { configure_launcher_frame(&self.bar); }
             // The board's pins take the look's colours.
             if self.board.is_some() { self.draw_board(); }
         }
@@ -711,7 +716,7 @@ impl App {
         }
         self.draw();
         if let Some(window) = &self.settings {
-            if key == PreferenceKey::Language { self.draw_settings_labels(window); }
+            if matches!(key, PreferenceKey::Language | PreferenceKey::NebulaColor) { self.draw_settings_labels(window); }
             self.draw_settings_rows(window);
         }
         String::new()
@@ -735,12 +740,17 @@ impl App {
 
     /// The sync's status changed (on its thread). `arrived`: the journal took changes from elsewhere.
     fn drive_changed(&mut self, arrived: bool) {
-        if arrived && self.state.refresh() && self.bar.window().is_visible() { self.draw(); }
-        if let Some(notice) = drive::get().and_then(drive::Drive::take_notice) {
-            self.notice = Some(texts::sync::message(&notice, self.state.language));
-            if self.bar.window().is_visible() { self.draw(); }
-        }
+        let refreshed = arrived && self.state.refresh();
+        let notice = drive::get().and_then(|drive| drive.status().notice);
+        let changed = self.drive_notice != notice;
+        self.drive_notice = notice;
+        if (refreshed || changed) && self.bar.window().is_visible() { self.draw(); }
         if let Some(window) = &self.settings { self.draw_settings_rows(window); }
+    }
+
+    fn footer_notice(&self) -> Option<String> {
+        self.drive_notice.as_deref().map(|message| texts::sync::message(message, self.state.language))
+            .or_else(|| self.notice.clone())
     }
 
     fn show_settings(&mut self) {
@@ -799,7 +809,11 @@ impl App {
 
     fn draw_settings_labels(&self, window: &SettingsWindow) {
         use texts::settings as copy;
-        match_pixels(&window.global::<Theme>(), window.window().scale_factor());
+        let theme = window.global::<Theme>();
+        match_pixels(&theme, window.window().scale_factor());
+        // The design cards show Nebula in the colour chosen.
+        let [r, g, b] = self.state.preferences.nebula_color.unwrap_or(settings::NEBULA_DEFAULT_COLOR);
+        theme.set_nebula_primary(slint::Color::from_rgb_u8(r, g, b));
         let lang = self.state.language;
         let labels = texts::shortcut_labels(lang);
         window.set_labels(SettingsLabels {
@@ -1010,7 +1024,7 @@ impl App {
             let key = shortcuts::label(self.active_hotkey?, self.state.language);
             Some((format!("{} {key}", texts::texts(self.state.language).alternate_hotkey), false))
         };
-        let status = view.day_message.filter(|_| !view.entry_open).or(view.status).or_else(|| self.notice.clone().map(|notice| (notice, true))).or_else(hotkey_hint)
+        let status = view.day_message.filter(|_| !view.entry_open).or(view.status).or_else(|| self.footer_notice().map(|notice| (notice, true))).or_else(hotkey_hint)
             .or_else(|| self.active_hotkey.is_none().then(|| (texts::texts(self.state.language).hotkey_failed.to_string(), true)));
         self.bar.set_notice_is_error(status.as_ref().is_some_and(|(_, error)| *error));
         self.bar.set_notice(status.map_or_else(String::new, |(text, _)| text).into());
@@ -1483,7 +1497,9 @@ impl App {
             // the room asks for it.
             let dial_count = row.dials.len();
             let columns = if chart {
-                (width / theme.get_chart_key_width()).floor().max(1.0) as usize
+                let normal = (width / theme.get_chart_key_width()).floor() as usize;
+                let compact = (width / theme.get_chart_key_min_width()).floor() as usize;
+                normal.max(dial_count.min(compact)).max(1)
             } else { dial_layout_columns(dial_count) };
             let spacing = theme.get_dial_spacing();
             let cell = theme.get_dial_cell_width().min((width - spacing * (columns as f32 - 1.0)) / columns as f32);
@@ -2252,7 +2268,7 @@ fn connect_settings(settings: &SettingsWindow) {
         let Some(settings) = weak.upgrade() else { return -1; };
         let rows = settings.get_rows();
         let end = rows.row_count() as i32;
-        let editable = |i: &i32| rows.row_data(*i as usize).is_some_and(|row| row.control != RowControl::Fixed);
+        let editable = |i: &i32| rows.row_data(*i as usize).is_some_and(|row| row.control != RowControl::Fixed && !row.disabled);
         let found = if direction < 0 {
             (0..(index + 1).min(end)).rev().find(editable)
         } else {
@@ -2286,6 +2302,9 @@ fn connect_settings(settings: &SettingsWindow) {
     }));
     settings.on_set_preference(|key, index| APP.with(|app| {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.change_preference(key, index).into())
+    }));
+    settings.on_reset_preference(|key| APP.with(|app| {
+        app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.reset_preference(key).into())
     }));
     settings.on_set_feature(|id, on| APP.with(|app| {
         app.borrow_mut().as_mut().map_or_else(Default::default, |app| app.change_feature(&id, on).into())
@@ -2632,8 +2651,9 @@ fn connect(bar: &Bar) {
     bar.on_notepad_edited(|body, text| with_app(|app| {
         app.state.edit_notepad(body, &text);
         app.page.set_notepad_can_save(app.state.notepad().is_some_and(|draft| draft.can_save()));
-        app.page.set_notice(app.notice.clone().unwrap_or_default().into());
-        app.page.set_notice_is_error(app.notice.is_some());
+        let notice = app.footer_notice();
+        app.page.set_notice_is_error(notice.is_some());
+        app.page.set_notice(notice.unwrap_or_default().into());
     }));
     bar.on_notepad_finish(|save| with_app(|app| { let effect = app.state.finish_notepad(save); app.effect(effect); }));
     bar.on_search_edited(|text, cursor| with_app(|app| { app.state.search_at(&text, cursor.max(0) as usize); app.draw(); }));
@@ -2879,7 +2899,7 @@ fn main() {
     if let Some(width) = preferences.calendar_label_width { state.metrics.label_w = clamp_label_width(&bar, width as f32, preferences.week_numbers); }
     let (page, tag_window) = (bar.clone_strong(), bar.clone_strong());
     APP.with(|app| *app.borrow_mut() = Some(App { apart: None, page, tag_window, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-        bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
+        bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, preferences_path, journal_language, restore_launcher: false, state, notice,
         hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
     with_app(|app| {
         app.bar.set_notepad_width(app.state.preferences.notepad_width.map_or(0.0, f32::from));
@@ -3043,7 +3063,7 @@ mod tests {
         let mut state = form::Form::at(Some(journal), texts::Language::De, repeat::d("2026-11-18"), 800);
         state.metrics = metrics(&bar);
         APP.with(|slot| *slot.borrow_mut() = Some(App { apart: None, page: bar.clone_strong(), tag_window: bar.clone_strong(), tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
-            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), preferences_path: None,
+            bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, preferences_path: None,
             journal_language: texts::Language::De, restore_launcher: false, state, notice: None, hide_timer: slint::Timer::default(),
             bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
         let settings_open = || with_app_value(|app| app.settings.as_ref().is_some_and(|settings| settings.window().is_visible()));
@@ -3723,9 +3743,27 @@ mod tests {
             assert_eq!(bar.get_day_footer_height() + theme.get_day_bottom(), bar.get_day_page_height());
             capture(&bar, "day-chart-docked");
             let pick_y = theme.get_infobar_radius() + theme.get_line_height() + theme.get_chart_short_heading() + theme.get_chart_key_height() / 2.0;
-            click(&bar, slint::LogicalPosition::new(bar.get_form_space() - theme.get_padding() - theme.get_chart_key_arrow() / 2.0, pick_y));
-            click(&bar, slint::LogicalPosition::new(bar.get_form_space() / 4.0, pick_y));
+            let keys = bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap();
+            assert_eq!(keys.dial_columns, 3, "All three ratings fit in a narrow window.");
+            click(&bar, slint::LogicalPosition::new(bar.get_form_space() * 5.0 / 6.0, pick_y));
             assert_eq!(bar.get_chart_selected(), 2);
+            let mut many = data.clone();
+            for name in ["Sport", "Fokus", "Energie"] {
+                many["scales"].as_array_mut().unwrap().push(serde_json::json!({"id":name,"name":name,"min":0,"max":10,"color":"#37bd99"}));
+            }
+            let show_scales = |values: &serde_json::Value| with_app(|app| {
+                app.state.journal.as_ref().unwrap().store.save_period_data(&values.to_string()).unwrap();
+                app.state.reload();
+                app.draw();
+            });
+            show_scales(&many);
+            let keys = bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap();
+            assert_eq!((keys.dial_columns, keys.dials.row_count()), (4, 6));
+            capture(&bar, "day-chart-many");
+            click(&bar, slint::LogicalPosition::new(bar.get_form_space() - theme.get_padding() - theme.get_chart_key_arrow() / 2.0, pick_y));
+            click(&bar, slint::LogicalPosition::new(bar.get_form_space() / 5.0, pick_y));
+            assert_eq!(bar.get_chart_selected(), 4);
+            show_scales(&data);
             bar.set_docked(false);
             theme.set_look(settings::Look::JournalNight as i32);
             with_app(App::draw);
@@ -4649,22 +4687,26 @@ mod tests {
         assert_eq!(keys_window.get_category(), 0);
         assert_eq!(keys_window.get_rows().row_data(0).unwrap().control, RowControl::Featured);
         capture_window(keys_window.window(), "settings-general");
+        // Nebula: its colour as a field with the colour beside it, right under the cards.
+        with_app(|app| { app.change_preference(PreferenceKey::Look, settings::Look::Nebula as i32); });
+        let color = keys_window.get_rows().iter().find(|row| row.preference == PreferenceKey::NebulaColor).expect("Nebula's colour appears.");
+        assert!(color.color_field && color.control == RowControl::Text);
+        capture_window(keys_window.window(), "settings-nebula");
+        with_app(|app| { app.change_preference(PreferenceKey::Look, settings::Look::Raycast as i32); });
         {
-            // "Dort bleiben": the time and its unit appear; the number goes up with → and takes typed digits.
+            // "Weitermachen": the time appears, with its unit in the same row; the number goes up with → and takes
+            // typed digits, Enter switches the unit, Entf puts both back.
             let index_of = |key: PreferenceKey| keys_window.get_rows().iter().position(|row| row.preference == key);
-            let reopen = index_of(PreferenceKey::Reopen).unwrap();
             with_app(|app| { app.change_preference(PreferenceKey::Reopen, 1); });
             let amount = index_of(PreferenceKey::ReopenAfter).expect("The time appears.");
-            assert!(index_of(PreferenceKey::ReopenUnit).is_some());
-            assert_eq!(keys_window.get_rows().row_data(amount).unwrap().value.as_str(), "5");
-            let _ = reopen;
-            capture_window(keys_window.window(), "settings-reopen");
+            assert!(index_of(PreferenceKey::ReopenUnit).is_none(), "Its unit is in its row.");
+            let row = keys_window.get_rows().row_data(amount).unwrap();
+            assert_eq!((row.value.as_str(), row.unit_key, row.unit), ("5", PreferenceKey::ReopenUnit, 1));
             {
-                use slint::platform::{PointerEventButton, WindowEvent};
-                // The time's row, under the window's rows (style, position, look) and the appearance's.
-                let at = slint::LogicalPosition::new(600.0, 715.0 + 2.0 * settings_theme.get_settings_detail_height() + settings_theme.get_settings_padding());
-                keys_window.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
-                keys_window.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+                use slint::platform::WindowEvent;
+                // The time's row by the keyboard: Tab to the pages, Tab to the first row, End to the last.
+                for key in [K::Tab, K::Tab, K::End] { send_key_combo(&keys_window, [key]); }
+                capture_window(keys_window.window(), "settings-reopen");
                 let press = |text: slint::SharedString| {
                     keys_window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
                     keys_window.window().dispatch_event(WindowEvent::KeyReleased { text });
@@ -4675,12 +4717,20 @@ mod tests {
                 with_app(|app| assert_eq!(app.state.preferences.reopen_after, 30, "Digits typed."));
                 press(char::from(K::Backspace).into());
                 with_app(|app| assert_eq!(app.state.preferences.reopen_after, 3));
+                send_key_combo(&keys_window, [K::Return]);
+                with_app(|app| assert!(!app.state.preferences.reopen_minutes, "Enter: seconds."));
+                assert!(keys_window.get_rows().row_data(amount).unwrap().changed);
+                send_key_combo(&keys_window, [K::Delete]);
+                with_app(|app| assert_eq!((app.state.preferences.reopen_after, app.state.preferences.reopen_minutes), (5, true), "Entf: as at first."));
+                assert!(!keys_window.get_rows().row_data(amount).unwrap().changed);
             }
             with_app(|app| { app.change_preference(PreferenceKey::ReopenAfter, 12); app.change_preference(PreferenceKey::Reopen, 0); });
             assert!(index_of(PreferenceKey::ReopenAfter).is_none());
             with_app(|app| assert_eq!(app.state.preferences.reopen_after, 12));
             with_app(|app| { app.change_preference(PreferenceKey::ReopenAfter, 5); });
         }
+        // The calendar's page has only switches (the designs' cards are coloured).
+        keys_window.invoke_navigate(settings::Page::Calendar as i32);
         let pixels = keys_window.window().take_snapshot().unwrap();
         let scale = keys_window.window().scale_factor();
         let right = pixels.width() as f32 - (settings_theme.get_settings_padding() + settings_theme.get_settings_row_inset()) * scale;
@@ -4697,16 +4747,18 @@ mod tests {
         let profile = path.with_extension("settings.json");
         with_app(|app| app.preferences_path = Some(profile.clone()));
         type_text(&keys_window, "Sprache");
+        assert_eq!(keys_window.get_rows().row_data(0).unwrap().heading.as_str(), "Allgemein · Darstellung", "A result names its page.");
+        capture_window(keys_window.window(), "settings-search");
+        // The language's segments: Enter the next one (German), → the one after (English).
         send_key_combo(&keys_window, [K::Return]);
-        send_key_combo(&keys_window, [K::End]);
-        send_key_combo(&keys_window, [K::Return]);
+        assert_eq!(with_app_value(|app| app.state.preferences.language), settings::DisplayLanguage::German);
+        send_key_combo(&keys_window, [K::RightArrow]);
         assert_eq!(keys_window.get_labels().settings, "Settings");
         assert_eq!(bar.get_footer_menu_label(), "Menu");
         key_with_modifiers(&keys_window, &[K::Control], "f");
         type_text(&keys_window, "Language");
         send_key_combo(&keys_window, [K::Return]);
-        send_key_combo(&keys_window, [K::Home]);
-        send_key_combo(&keys_window, [K::Return]);
+        assert_eq!(with_app_value(|app| app.state.preferences.language), settings::DisplayLanguage::Journal, "After the last, the first again.");
         assert_eq!(keys_window.get_labels().settings, "Einstellungen");
         key_with_modifiers(&keys_window, &[K::Control], "f");
         // Global search finds an option outside the current category; Enter operates its real switch.
@@ -4724,12 +4776,8 @@ mod tests {
         key_with_modifiers(&keys_window, &[K::Control], "f");
         type_text(&keys_window, "Startansicht");
         send_key_combo(&keys_window, [K::Return]);
-        send_key_combo(&keys_window, [K::DownArrow]);
-        send_key_combo(&keys_window, [K::Return]);
         assert_eq!(with_app_value(|app| app.state.preferences.start_view), settings::StartView::Entry);
-        send_key_combo(&keys_window, [K::Return]);
-        send_key_combo(&keys_window, [K::UpArrow]);
-        send_key_combo(&keys_window, [K::Return]);
+        send_key_combo(&keys_window, [K::LeftArrow]);
         assert_eq!(with_app_value(|app| app.state.preferences.start_view), settings::StartView::Day);
 
         let first_category_y = settings_theme.get_settings_caption_height() + settings_theme.get_settings_padding()

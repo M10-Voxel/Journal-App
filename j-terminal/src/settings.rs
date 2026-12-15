@@ -1,10 +1,68 @@
-use std::{fs, io, path::Path};
+//! F1: the device's own preferences (`j-terminal-settings.json`) and the rows of the settings window.
+//!
+//! **A new option** (docs/plan.md, "Neue Einstellung in F1"):
+//! 1. `Preferences`: the field, and its value in `Default`.
+//! 2. `PreferenceKey` (ui/settings-controls.slint): its key, at the end.
+//! 3. `Preferences::field`: where it is kept, and so its control (switch, choice, number, text). The compiler asks.
+//! 4. `texts::settings::GROUPS`: its page, title, description and choices.
+//! 5. If needed: `Preferences::shown` (only offered while another option is set) and `App::apply_preference` in
+//!    main.rs (an effect beyond drawing anew).
+//!
+//! Reading, setting, the row and the round-trip test follow from these; nothing else names the option.
+use std::{fs, io, ops::RangeInclusive, path::Path};
 use serde::{Deserialize, Serialize};
 use crate::{
-    engine::parse::fold, shortcuts, texts::{settings::{self as copy, tr}, Language},
+    engine::parse::fold, shortcuts, texts::{settings::{self as copy, tr, Text}, Language},
     PreferenceKey, RowControl, SettingsCategory, SettingsRow, SettingsWindow,
 };
 use slint::ComponentHandle;
+
+/// A preference that is one of a fixed list of values, in the order its choices are written in F1.
+pub trait Choices: Copy + PartialEq + 'static {
+    const ORDER: &'static [Self];
+}
+
+/// A kept choice as F1 sees it: its place in the list, set by place.
+pub trait Pick {
+    fn place(&self) -> usize;
+    fn count(&self) -> usize;
+    fn pick(&mut self, place: usize) -> Option<()>;
+}
+
+impl<T: Choices> Pick for T {
+    fn place(&self) -> usize { T::ORDER.iter().position(|value| value == self).unwrap_or(0) }
+    fn count(&self) -> usize { T::ORDER.len() }
+    fn pick(&mut self, place: usize) -> Option<()> { *self = *T::ORDER.get(place)?; Some(()) }
+}
+
+/// Where an option of F1 is kept in `Preferences`, and so how its row looks and what it takes.
+pub enum Field<'a> {
+    /// On or off: a switch, or two named choices (off first) when its text has choices.
+    Switch(&'a mut bool),
+    /// One of a list, in the order of its text's choices. A few short ones stand side by side (segments), choices with
+    /// notes as cards (`texts::settings::choice_notes`), the rest open as a list.
+    Choice(&'a mut dyn Pick),
+    /// A whole number within its bounds: ←/→ change it, digits are typed. `unit`: the option that says what it counts
+    /// (its names are the number's `choices` in its text), shown beside it; Enter changes it.
+    Amount { value: &'a mut u32, bounds: RangeInclusive<u32>, unit: Option<PreferenceKey> },
+    /// Typed into a field that Enter takes (the row's `id`): shown as `show` writes it, taken by `take`; refused, the
+    /// row says `invalid`. An empty text is the default. `color`: a `#RRGGBB` colour (with the picker and a swatch).
+    Text { id: &'static str, show: fn(&Preferences) -> String, take: fn(&mut Preferences, &str) -> Option<()>, invalid: Text, color: bool },
+}
+
+/// Up to this many choices, this long together, stand side by side in their row (the Journal app's segmented
+/// control); more or longer ones open as a list.
+const SEGMENTS: usize = 3;
+const SEGMENT_CHARS: usize = 32;
+
+/// `#RRGGBB` (or without `#`) as its red, green and blue.
+pub fn rgb_of(hex: &str) -> Option<[u8; 3]> {
+    let hex = hex.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -35,6 +93,14 @@ pub enum Look { #[default] Raycast, Journal, JournalNight, Nebula }
 impl Look {
     pub const ALL: [Look; 4] = [Look::Raycast, Look::Journal, Look::JournalNight, Look::Nebula];
 }
+
+impl Choices for StartView { const ORDER: &'static [Self] = &[StartView::Day, StartView::Entry]; }
+impl Choices for Orientation { const ORDER: &'static [Self] = &[Orientation::Auto, Orientation::Horizontal, Orientation::Vertical]; }
+impl Choices for DisplayLanguage { const ORDER: &'static [Self] = &[DisplayLanguage::Journal, DisplayLanguage::German, DisplayLanguage::English]; }
+impl Choices for TerminalStyle { const ORDER: &'static [Self] = &[TerminalStyle::Window, TerminalStyle::Docked]; }
+impl Choices for Look { const ORDER: &'static [Self] = &Look::ALL; }
+impl Choices for crate::infobar::Slot { const ORDER: &'static [Self] = &crate::infobar::Slot::ALL; }
+impl Choices for crate::drive::schedule::Moment { const ORDER: &'static [Self] = &crate::drive::schedule::MOMENTS; }
 
 pub const NEBULA_DEFAULT_COLOR: [u8; 3] = [0xa6, 0x6c, 0xf0];
 pub const NEBULA_COLOR_ROW: &str = "appearance:nebula-color";
@@ -118,20 +184,19 @@ impl Preferences {
         self.reopen_stay && away.is_some_and(|away| away.as_secs() < u64::from(self.reopen_after) * unit)
     }
 
-    /// The design the terminal is drawn in now (`Theme.look`): its own as a window, Raycast's docked.
+    /// Nebula's primary colour as F1 writes it (`#RRGGBB`, its default while none is chosen).
+    pub fn nebula_hex(&self) -> String {
+        let [r, g, b] = self.nebula_color.unwrap_or(NEBULA_DEFAULT_COLOR);
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
+
+    /// Takes `#RRGGBB` (the `#` may be left out); empty goes back to the default. None: not a colour.
     pub fn set_nebula_color(&mut self, input: &str) -> Option<()> {
-        let input = input.trim();
-        self.nebula_color = if input.is_empty() {
-            None
-        } else {
-            let input = input.strip_prefix('#').unwrap_or(input);
-            if input.len() != 6 || !input.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
-            let rgb = u32::from_str_radix(input, 16).ok()?;
-            Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
-        };
+        self.nebula_color = if input.trim().is_empty() { None } else { Some(rgb_of(input)?) };
         Some(())
     }
 
+    /// The design the terminal is drawn in now (`Theme.look`): its own as a window, Raycast's docked.
     pub fn effective_look(&self) -> Look {
         if self.style == TerminalStyle::Docked { Look::Raycast } else { self.look }
     }
@@ -140,65 +205,144 @@ impl Preferences {
         match self.language { DisplayLanguage::Journal => journal, DisplayLanguage::German => Language::De, DisplayLanguage::English => Language::En }
     }
 
-    fn index(&self, key: PreferenceKey) -> i32 {
+    /// Where each option of F1 is kept, and so its control and the values it takes. **The one list to extend for a new
+    /// option** (its words go into `texts::settings::GROUPS`); reading, setting and its row follow from here.
+    pub fn field(&mut self, key: PreferenceKey) -> Option<Field<'_>> {
+        use crate::drive::schedule::{MAX_MINUTES, MIN_MINUTES};
+        use {Field::*, PreferenceKey as K};
+        Some(match key {
+            // F1 → Allgemein
+            K::TerminalStyle => Choice(&mut self.style),
+            K::DockSlot => Choice(&mut self.dock_slot),
+            K::WindowPosition => Switch(&mut self.center_window),
+            K::Look => Choice(&mut self.look),
+            K::NebulaColor => Text { id: NEBULA_COLOR_ROW, show: Self::nebula_hex, take: Self::set_nebula_color, invalid: copy::NEBULA_COLOR_ERROR, color: true },
+            K::Language => Choice(&mut self.language),
+            K::Orientation => Choice(&mut self.orientation),
+            K::DayPages => Switch(&mut self.day_pages),
+            K::DayAnimation => Switch(&mut self.day_animation),
+            K::Keycaps => Switch(&mut self.keycaps),
+            K::StartView => Choice(&mut self.start_view),
+            K::ReturnToday => Switch(&mut self.return_today),
+            K::Reopen => Switch(&mut self.reopen_stay),
+            K::ReopenAfter => Amount { value: &mut self.reopen_after, bounds: 1..=999, unit: Some(K::ReopenUnit) },
+            K::ReopenUnit => Switch(&mut self.reopen_minutes),
+            // F1 → Eintragsformular, Kalender, Notizblock
+            K::ParseTitles => Switch(&mut self.parse_titles),
+            K::WeekNumbers => Switch(&mut self.week_numbers),
+            K::Weekends => Switch(&mut self.weekends),
+            K::NowLine => Switch(&mut self.now_line),
+            K::NoteMode => Switch(&mut self.edit_notes),
+            // Rows of their own pages: F1 → Info-Leiste (infobar.rs), F1 → Synchronisierung (drive_settings.rs)
+            K::InfoNowSlot => Choice(&mut self.info_bar.now_slot),
+            K::SyncMoment => Choice(&mut self.sync_moment),
+            K::SyncMinutes => Amount { value: &mut self.sync_minutes, bounds: MIN_MINUTES..=MAX_MINUTES, unit: None },
+            // The switches of F1 → Funktionen and Info-Leiste go by their row's id (`change_feature`).
+            K::None | K::Feature => return None,
+        })
+    }
+
+    /// Whether an option is offered now: some only matter while another one is set.
+    pub fn shown(&self, key: PreferenceKey) -> bool {
+        use PreferenceKey as K;
         match key {
-            PreferenceKey::None | PreferenceKey::Feature => 0,
-            PreferenceKey::StartView => self.start_view as i32,
-            PreferenceKey::WindowPosition => self.center_window.into(),
-            PreferenceKey::ReturnToday => self.return_today.into(),
-            PreferenceKey::Language => self.language as i32,
-            PreferenceKey::Keycaps => self.keycaps.into(),
-            PreferenceKey::ParseTitles => self.parse_titles.into(),
-            PreferenceKey::WeekNumbers => self.week_numbers.into(),
-            PreferenceKey::Weekends => self.weekends.into(),
-            PreferenceKey::NowLine => self.now_line.into(),
-            PreferenceKey::NoteMode => self.edit_notes.into(),
-            PreferenceKey::Reopen => self.reopen_stay.into(),
-            PreferenceKey::Orientation => self.orientation as i32,
-            PreferenceKey::DayPages => self.day_pages.into(),
-            PreferenceKey::DayAnimation => self.day_animation.into(),
-            PreferenceKey::ReopenAfter => self.reopen_after as i32,
-            PreferenceKey::ReopenUnit => self.reopen_minutes.into(),
-            PreferenceKey::SyncMoment => self.sync_moment.index() as i32,
-            PreferenceKey::SyncMinutes => self.sync_minutes as i32,
-            PreferenceKey::InfoNowSlot => self.info_bar.now_slot.index() as i32,
-            PreferenceKey::TerminalStyle => self.style as i32,
-            PreferenceKey::DockSlot => self.dock_slot.index() as i32,
-            PreferenceKey::Look => self.look as i32,
+            // How long it stays only matters while it stays at all.
+            K::ReopenAfter | K::ReopenUnit => self.reopen_stay,
+            K::DayAnimation => self.day_pages,
+            // Where it docks only while it docks; the window's position and look only as a window.
+            K::DockSlot => self.style == TerminalStyle::Docked,
+            K::WindowPosition | K::Look => self.style != TerminalStyle::Docked,
+            K::NebulaColor => self.effective_look() == Look::Nebula,
+            _ => true,
         }
     }
 
+    /// An option's value as its row has it: a switch's 0 or 1, a choice's place, the number.
+    pub fn index(&self, key: PreferenceKey) -> i32 {
+        let mut copy = *self;
+        match copy.field(key) {
+            Some(Field::Switch(on)) => i32::from(*on),
+            Some(Field::Choice(choice)) => choice.place() as i32,
+            Some(Field::Amount { value, .. }) => i32::try_from(*value).unwrap_or(i32::MAX),
+            Some(Field::Text { .. }) | None => 0,
+        }
+    }
+
+    /// Sets an option from its row (`index` as `Preferences::index` gives it). None: not one of its values.
     pub fn change(&mut self, key: PreferenceKey, index: i32) -> Option<()> {
-        use PreferenceKey as K;
-        let checked = index == 1;
-        match key {
-            K::StartView => self.start_view = *[StartView::Day, StartView::Entry].get(index as usize)?,
-            K::Language => self.language = *[DisplayLanguage::Journal, DisplayLanguage::German, DisplayLanguage::English].get(index as usize)?,
-            K::Orientation => self.orientation = *[Orientation::Auto, Orientation::Horizontal, Orientation::Vertical].get(index as usize)?,
-            K::ReopenAfter => self.reopen_after = u32::try_from(index).ok().filter(|n| (1..=999).contains(n))?,
-            K::SyncMoment => self.sync_moment = *crate::drive::schedule::MOMENTS.get(usize::try_from(index).ok()?)?,
-            K::SyncMinutes => self.sync_minutes = u32::try_from(index).ok()
-                .filter(|n| (crate::drive::schedule::MIN_MINUTES..=crate::drive::schedule::MAX_MINUTES).contains(n))?,
-            K::InfoNowSlot => self.info_bar.now_slot = *crate::infobar::Slot::ALL.get(usize::try_from(index).ok()?)?,
-            K::TerminalStyle => self.style = *[TerminalStyle::Window, TerminalStyle::Docked].get(usize::try_from(index).ok()?)?,
-            K::DockSlot => self.dock_slot = *crate::infobar::Slot::ALL.get(usize::try_from(index).ok()?)?,
-            K::Look => self.look = *Look::ALL.get(usize::try_from(index).ok()?)?,
-            _ if !(0..=1).contains(&index) => return None,
-            K::WindowPosition => self.center_window = checked,
-            K::DayPages => self.day_pages = checked,
-            K::DayAnimation => self.day_animation = checked,
-            K::ReturnToday => self.return_today = checked,
-            K::Keycaps => self.keycaps = checked,
-            K::ParseTitles => self.parse_titles = checked,
-            K::WeekNumbers => self.week_numbers = checked,
-            K::Weekends => self.weekends = checked,
-            K::NowLine => self.now_line = checked,
-            K::NoteMode => self.edit_notes = checked,
-            K::Reopen => self.reopen_stay = checked,
-            K::ReopenUnit => self.reopen_minutes = checked,
-            K::None | K::Feature => return None,
+        match self.field(key)? {
+            Field::Switch(on) => *on = match index { 0 => false, 1 => true, _ => return None },
+            Field::Choice(choice) => choice.pick(usize::try_from(index).ok()?)?,
+            Field::Amount { value, bounds, .. } => *value = u32::try_from(index).ok().filter(|n| bounds.contains(n))?,
+            Field::Text { .. } => return None,
         }
         Some(())
+    }
+
+    /// The option that says what a number counts (`Field::Amount`'s unit).
+    pub fn unit(&self, key: PreferenceKey) -> Option<PreferenceKey> {
+        match Self::default().field(key) { Some(Field::Amount { unit, .. }) => unit, _ => None }
+    }
+
+    /// Whether an option differs from its default (a number also by its unit).
+    pub fn differs(&self, key: PreferenceKey) -> bool {
+        let default = Self::default();
+        let mut copy = *self;
+        let own = match copy.field(key) {
+            Some(Field::Text { show, .. }) => show(self) != show(&default),
+            _ => self.index(key) != default.index(key),
+        };
+        own || self.unit(key).is_some_and(|unit| self.index(unit) != default.index(unit))
+    }
+
+    /// An option back to its default (a number with its unit; a text by taking it empty). None: not an option.
+    pub fn reset(&mut self, key: PreferenceKey) -> Option<()> {
+        let default = Self::default();
+        match self.field(key)? {
+            Field::Text { take, .. } => take(self, "")?,
+            _ => self.change(key, default.index(key))?,
+        }
+        if let Some(unit) = self.unit(key) { self.change(unit, default.index(unit))?; }
+        Some(())
+    }
+
+    /// Sets an option typed into its field; refused, what its row says.
+    pub fn change_text(&mut self, key: PreferenceKey, input: &str) -> Result<(), Text> {
+        let Some(Field::Text { take, invalid, .. }) = self.field(key) else { return Err(copy::WRITE_ERROR) };
+        take(self, input).ok_or(invalid)
+    }
+
+    /// The option whose text field is the row `id` (`Field::Text`).
+    pub fn text_option(id: &str) -> Option<PreferenceKey> {
+        copy::GROUPS.iter().flat_map(|group| group.options).map(|option| option.key)
+            .find(|key| matches!(Self::default().field(*key), Some(Field::Text { id: known, .. }) if known == id))
+    }
+
+    /// The row of an option as it is kept now, with its words: `choices` (a choice's values, a switch's two names, a
+    /// number's units) and `notes` under them (then shown as cards).
+    pub fn row(&self, key: PreferenceKey, title: &str, detail: &str, choices: &[&str], notes: &[&str]) -> SettingsRow {
+        let index = self.index(key);
+        let names = crate::strings(choices.iter().map(|choice| choice.to_string()));
+        let row = SettingsRow { preference: key, action: title.into(), detail: detail.into(), index, changed: self.differs(key), ..Default::default() };
+        let mut copy = *self;
+        match copy.field(key) {
+            Some(Field::Amount { bounds, unit, .. }) => SettingsRow {
+                control: RowControl::Amount, value: index.to_string().into(),
+                minimum: i32::try_from(*bounds.start()).unwrap_or(1), maximum: i32::try_from(*bounds.end()).unwrap_or(i32::MAX),
+                unit_key: unit.unwrap_or(PreferenceKey::None), unit: unit.map_or(0, |unit| self.index(unit)), choices: names, ..row },
+            Some(Field::Text { id, show, color, .. }) => {
+                let value = show(self);
+                let swatch = rgb_of(&value).filter(|_| color).map_or_else(Default::default, |[r, g, b]| slint::Color::from_rgb_u8(r, g, b));
+                SettingsRow { control: RowControl::Text, id: id.into(), value: value.into(), color_field: color, swatch, ..row }
+            }
+            Some(Field::Switch(_)) if choices.is_empty() => SettingsRow { control: RowControl::Toggle, ..row },
+            _ => {
+                let short = choices.len() <= SEGMENTS && choices.iter().map(|choice| choice.chars().count()).sum::<usize>() <= SEGMENT_CHARS;
+                let control = if !notes.is_empty() { RowControl::Cards } else if short { RowControl::Segmented } else { RowControl::Choice };
+                SettingsRow { control, value: choices.get(index as usize).copied().unwrap_or_default().into(), choices: names,
+                    notes: crate::strings(notes.iter().map(|note| note.to_string())), ..row }
+            }
+        }
     }
 }
 
@@ -278,43 +422,14 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
         let page = tr(group.page.copy().0, language);
         let heading = tr(group.heading, language);
         let mut first = true;
-        for option in group.options {
-            // How long it stays only matters while it stays at all; where it docks only while it docks.
-            if matches!(option.key, PreferenceKey::ReopenAfter | PreferenceKey::ReopenUnit) && !prefs.reopen_stay { continue; }
-            if option.key == PreferenceKey::DayAnimation && !prefs.day_pages { continue; }
-            if option.key == PreferenceKey::DockSlot && prefs.style != TerminalStyle::Docked { continue; }
-            // The window's position and look only matter as a window.
-            if matches!(option.key, PreferenceKey::WindowPosition | PreferenceKey::Look) && prefs.style == TerminalStyle::Docked { continue; }
+        for option in group.options.iter().filter(|option| prefs.shown(option.key)) {
             let (title, detail) = (tr(option.title, language), tr(option.detail, language));
-            let index = prefs.index(option.key);
             let choices: Vec<_> = option.choices.iter().map(|t| tr(*t, language)).collect();
-            if searching {
-                let haystack = fold(&format!("{page} {heading} {title} {detail} {}", choices.join(" ")));
-                if !query.split_whitespace().all(|term| haystack.contains(term)) { continue; }
-            }
-            rows.push(SettingsRow { preference: option.key, starts_group: first,
-                heading: (if !first { "" } else if searching && heading.is_empty() { page } else { heading }).into(),
-                control: if option.key == PreferenceKey::ReopenAfter { RowControl::Amount } else if choices.is_empty() { RowControl::Toggle } else { RowControl::Choice },
-                action: title.into(), detail: detail.into(),
-                value: if option.key == PreferenceKey::ReopenAfter { index.to_string().into() } else { choices.get(index as usize).copied().unwrap_or_default().into() },
-                choices: crate::strings(choices.into_iter().map(str::to_owned)), index, ..Default::default() });
+            let notes: Vec<_> = copy::choice_notes(option.key).iter().map(|t| tr(*t, language)).collect();
+            if searching && !matches(&query, &format!("{page} {heading} {title} {detail} {} {}", choices.join(" "), notes.join(" "))) { continue; }
+            rows.push(SettingsRow { starts_group: first, heading: if first { found_heading(searching, page, heading) } else { Default::default() },
+                ..prefs.row(option.key, title, detail, &choices, &notes) });
             first = false;
-        }
-    }
-    if prefs.effective_look() == Look::Nebula && (location.page == Page::General || searching) {
-        let title = tr(copy::NEBULA_COLOR, language);
-        let detail = tr(copy::NEBULA_COLOR_DETAIL, language);
-        let page = tr(Page::General.copy().0, language);
-        let haystack = fold(&format!("{page} {title} {detail}"));
-        if query.split_whitespace().all(|term| haystack.contains(term)) {
-            let [r, g, b] = prefs.nebula_color.unwrap_or(NEBULA_DEFAULT_COLOR);
-            let row = SettingsRow {
-                id: NEBULA_COLOR_ROW.into(), control: RowControl::Text, action: title.into(), detail: detail.into(),
-                value: format!("#{r:02X}{g:02X}{b:02X}").into(), starts_group: searching,
-                heading: if searching { page.into() } else { Default::default() }, ..Default::default()
-            };
-            let index = rows.iter().position(|row| row.preference == PreferenceKey::Look).map_or(rows.len(), |i| i + 1);
-            rows.insert(index, row);
         }
     }
     if location.page == Page::Features || searching { rows.extend(feature_rows(&prefs.features, language, &query)); }
@@ -329,32 +444,79 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
     rows
 }
 
-/// The switches of F1 → Funktionen: the notebook, then each view with its parts (only while it is on), as the app's
-/// `FeatureSettings`. `query`: only the switches whose words have it (searching all pages).
+/// Whether `words` have every term of the (folded) search `query`.
+pub fn matches(query: &str, words: &str) -> bool {
+    let haystack = fold(words);
+    query.split_whitespace().all(|term| haystack.contains(term))
+}
+
+/// The heading over a group: searching, it also names its page ("Allgemein · Darstellung"), as the results come from
+/// all pages.
+fn found_heading(searching: bool, page: &str, heading: &str) -> slint::SharedString {
+    match (searching, heading.is_empty()) {
+        (false, _) => heading.into(),
+        (true, true) => page.into(),
+        (true, false) => format!("{page} · {heading}").into(),
+    }
+}
+
+/// One switch of F1 → Funktionen (by its id, `change_feature`).
+struct FeatureSwitch<'a> {
+    id: String,
+    title: &'a str,
+    detail: &'a str,
+    on: bool,
+    /// A part of a view: a tick box under its view's switch.
+    part: bool,
+    /// What cannot be switched now (the calendar, the last view on, a view's last part): muted.
+    locked: bool,
+}
+
+impl FeatureSwitch<'_> {
+    /// Its row, `first` in its group under `heading`.
+    fn row(&self, heading: slint::SharedString, first: bool) -> SettingsRow {
+        SettingsRow { preference: PreferenceKey::Feature, control: if self.part { RowControl::Check } else { RowControl::Toggle },
+            id: self.id.as_str().into(), starts_group: first, heading: if first { heading } else { Default::default() },
+            action: self.title.into(), detail: self.detail.into(), index: self.on.into(), disabled: self.locked, ..Default::default() }
+    }
+}
+
+/// The switches of F1 → Funktionen, as the app's `FeatureSettings`: the calendar (always on) and the notebook, then each
+/// view with its switch and, while it is on, its parts as tick boxes. What cannot be switched off now is muted.
+/// `query`: only the switches whose words have it (searching all pages).
 fn feature_rows(features: &crate::features::Features, language: Language, query: &str) -> Vec<SettingsRow> {
     use crate::features::{modules_of, View};
     let mut rows = Vec::new();
     let page = tr(Page::Features.copy().0, language);
-    let fits = |words: &str| query.is_empty() || { let haystack = fold(&format!("{page} {words}")); query.split_whitespace().all(|term| haystack.contains(term)) };
-    let push = |rows: &mut Vec<SettingsRow>, id: String, title: &str, detail: &str, on: bool, heading: &str, first: bool| {
-        rows.push(SettingsRow { preference: PreferenceKey::Feature, control: RowControl::Toggle, id: id.into(), starts_group: first,
-            heading: heading.into(), action: title.into(), detail: detail.into(), index: on.into(), ..Default::default() });
-    };
-    let (title, detail) = (tr(copy::FEATURE_NOTEBOOK.0, language), tr(copy::FEATURE_NOTEBOOK.1, language));
-    if fits(&format!("{title} {detail}")) { push(&mut rows, "feature:notebook".into(), title, detail, features.notebook, "", true); }
+    let fits = |words: &str| query.is_empty() || matches(query, &format!("{page} {words}"));
+    let searching = !query.is_empty();
+    for (id, (title, detail), on, locked) in [("calendar", copy::FEATURE_CALENDAR, true, true), ("notebook", copy::FEATURE_NOTEBOOK, features.notebook, false)] {
+        let (title, detail) = (tr(title, language), tr(detail, language));
+        if !fits(&format!("{title} {detail}")) { continue; }
+        let switch = FeatureSwitch { id: format!("feature:{id}"), title, detail, on, part: false, locked };
+        rows.push(switch.row(found_heading(searching, page, ""), rows.is_empty()));
+    }
     let last = features.views_on().len() == 1;
     for view in View::ALL {
         let on = features.is_on(view);
         let name = tr(copy::view_name(view), language);
         let (title, detail) = (tr(copy::view_title(view), language), if last && on { tr(copy::LAST_VIEW, language) } else { tr(copy::VIEW_DETAIL, language) });
         let mut first = true;
-        if fits(&format!("{name} {title} {detail}")) { push(&mut rows, format!("feature:{}", view.key()), title, detail, on, name, true); first = false; }
+        if fits(&format!("{name} {title} {detail}")) {
+            let switch = FeatureSwitch { id: format!("feature:{}", view.key()), title, detail, on, part: false, locked: last && on };
+            rows.push(switch.row(found_heading(searching, page, name), true));
+            first = false;
+        }
         if !on { continue; }
+        let parts_on = modules_of(view).filter(|module| features.has(view, *module)).count();
         for module in modules_of(view) {
+            let has = features.has(view, module);
+            let only = has && parts_on == 1;
             let (title, detail) = copy::module_text(module, view);
-            let (title, detail) = (tr(title, language), tr(detail, language));
+            let (title, detail) = (tr(title, language), if only { tr(copy::LAST_PART, language) } else { tr(detail, language) });
             if !fits(&format!("{name} {title} {detail}")) { continue; }
-            push(&mut rows, format!("feature:{}:{}", view.key(), module.key()), title, detail, features.has(view, module), if first { name } else { "" }, first);
+            let switch = FeatureSwitch { id: format!("feature:{}:{}", view.key(), module.key()), title, detail, on: has, part: true, locked: only };
+            rows.push(switch.row(found_heading(searching, page, name), first));
             first = false;
         }
     }
@@ -385,6 +547,7 @@ pub fn change_feature(features: &mut crate::features::Features, id: &str, on: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
 
     #[test]
     fn all_controls_round_trip_in_an_older_profile() {
@@ -393,26 +556,121 @@ mod tests {
         fs::write(&path, br#"{"hide-on-blur":false,"save-delay":"two-seconds","start-view":"entry"}"#).unwrap();
         let mut prefs = Preferences::load(Some(&path)).unwrap();
         assert_eq!(prefs, Preferences { start_view: StartView::Entry, ..Default::default() });
-        for option in copy::GROUPS.iter().flat_map(|group| group.options) {
-            // A number: 1–999.
-            if option.key == PreferenceKey::ReopenAfter {
-                for index in [1, 30, 999] { prefs.change(option.key, index).unwrap(); assert_eq!(prefs.index(option.key), index); }
-                assert!(prefs.change(option.key, 0).is_none() && prefs.change(option.key, 1000).is_none());
-                continue;
-            }
-            let limit = option.choices.len().max(2) as i32;
-            for index in 0..limit {
-                prefs.change(option.key, index).unwrap();
-                assert_eq!(prefs.index(option.key), index);
+        for key in all_keys() {
+            // What it takes and what it refuses, by where it is kept.
+            let (taken, refused): (Vec<i32>, Vec<i32>) = match prefs.field(key).unwrap() {
+                Field::Switch(_) => (vec![0, 1], vec![-1, 2]),
+                Field::Choice(choice) => ((0..choice.count() as i32).collect(), vec![-1, choice.count() as i32]),
+                Field::Amount { bounds, .. } => {
+                    let (low, high) = (*bounds.start() as i32, *bounds.end() as i32);
+                    (vec![low, (low + high) / 2, high], vec![low - 1, high + 1])
+                }
+                Field::Text { .. } => (vec![], vec![0, 1]),
+            };
+            for index in taken {
+                prefs.change(key, index).unwrap();
+                assert_eq!(prefs.index(key), index, "{key:?}");
             }
             let previous = prefs;
-            assert!(prefs.change(option.key, limit).is_none());
+            for index in refused { assert!(prefs.change(key, index).is_none(), "{key:?} {index}"); }
             assert_eq!(prefs, previous);
         }
         prefs.calendar_label_width = Some(210);
+        prefs.set_nebula_color("#49b9a5").unwrap();
         write_json(&path, &prefs).unwrap();
         assert_eq!(Preferences::load(Some(&path)).unwrap(), prefs);
         fs::remove_file(path).unwrap();
+    }
+
+    /// The options of F1 → Info-Leiste and Synchronisierung, whose rows those pages make (with their choices' count).
+    const ELSEWHERE: [(PreferenceKey, usize); 3] = [
+        (PreferenceKey::InfoNowSlot, crate::infobar::SLOTS.len()),
+        (PreferenceKey::SyncMoment, crate::texts::sync::MOMENTS.len()),
+        (PreferenceKey::SyncMinutes, 0),
+    ];
+
+    /// Every option: those of `GROUPS`, the units of their numbers, and those of other pages.
+    fn all_keys() -> Vec<PreferenceKey> {
+        let prefs = Preferences::default();
+        copy::GROUPS.iter().flat_map(|group| group.options).flat_map(|option| [Some(option.key), prefs.unit(option.key)])
+            .flatten().chain(ELSEWHERE.iter().map(|(key, _)| *key)).collect()
+    }
+
+    /// How many values an option takes from its row's words (a choice's, a switch's two).
+    fn values(key: PreferenceKey) -> usize {
+        match Preferences::default().field(key) {
+            Some(Field::Switch(_)) => 2,
+            Some(Field::Choice(choice)) => choice.count(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn every_option_is_kept_once_and_has_its_words() {
+        let keys = all_keys();
+        for (i, key) in keys.iter().enumerate() { assert!(!keys[..i].contains(key), "{key:?} twice."); }
+        let mut prefs = Preferences::default();
+        let named = copy::GROUPS.iter().flat_map(|group| group.options).map(|option| (option.key, option.choices.len()));
+        for (key, choices) in named.chain(ELSEWHERE) {
+            // A number's words name its unit's values.
+            let units = prefs.unit(key).map_or(0, values);
+            let fits = match prefs.field(key).unwrap_or_else(|| panic!("{key:?} is kept nowhere.")) {
+                Field::Switch(_) => choices == 0 || choices == 2,
+                Field::Choice(choice) => choices == choice.count(),
+                Field::Amount { .. } => choices == units,
+                Field::Text { .. } => choices == 0,
+            };
+            assert!(fits, "{key:?}: its words have {choices} choices.");
+        }
+        for option in copy::GROUPS.iter().flat_map(|group| group.options) {
+            assert!(option.title.iter().all(|title| !title.is_empty()), "{:?}", option.key);
+            assert!(option.choices.iter().flatten().all(|choice| !choice.is_empty()), "{:?}", option.key);
+        }
+        assert!(prefs.field(PreferenceKey::Feature).is_none() && prefs.field(PreferenceKey::None).is_none());
+    }
+
+    #[test]
+    fn a_typed_option_is_taken_or_says_why_not() {
+        let mut prefs = Preferences::default();
+        assert_eq!(Preferences::text_option(NEBULA_COLOR_ROW), Some(PreferenceKey::NebulaColor));
+        assert_eq!(Preferences::text_option("drive:client"), None, "The sync page's fields are its own.");
+        assert_eq!(prefs.change_text(PreferenceKey::NebulaColor, " 49b9a5 "), Ok(()));
+        assert_eq!((prefs.nebula_color, prefs.nebula_hex().as_str()), (Some([0x49, 0xb9, 0xa5]), "#49B9A5"));
+        assert_eq!(prefs.change_text(PreferenceKey::NebulaColor, "#abc"), Err(copy::NEBULA_COLOR_ERROR));
+        assert_eq!(prefs.nebula_color, Some([0x49, 0xb9, 0xa5]), "Refused, the colour stays.");
+        assert_eq!(prefs.change_text(PreferenceKey::NebulaColor, ""), Ok(()));
+        assert_eq!(prefs.nebula_color, None);
+        assert!(prefs.change_text(PreferenceKey::Look, "1").is_err(), "A choice is not typed.");
+        // Its row: only with Nebula's look, a field with the colour, right after the look.
+        let general = Location::default();
+        let bindings = shortcuts::Bindings::default();
+        let keys = |prefs: &Preferences| rows(&general, prefs, &bindings, Language::De).into_iter().map(|row| row.preference).collect::<Vec<_>>();
+        assert!(!keys(&prefs).contains(&PreferenceKey::NebulaColor));
+        prefs.look = Look::Nebula;
+        let found = keys(&prefs);
+        let look = found.iter().position(|key| *key == PreferenceKey::Look).unwrap();
+        assert_eq!(found[look + 1], PreferenceKey::NebulaColor);
+        let color = rows(&general, &prefs, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::NebulaColor).unwrap();
+        assert_eq!((color.control, color.id.as_str(), color.value.as_str()), (RowControl::Text, NEBULA_COLOR_ROW, "#A66CF0"));
+        prefs.style = TerminalStyle::Docked;
+        assert!(!keys(&prefs).contains(&PreferenceKey::NebulaColor), "Docked, it looks as Raycast.");
+    }
+
+    #[test]
+    fn found_options_name_their_page_and_group() {
+        let bindings = shortcuts::Bindings::default();
+        let found = |query: &str| rows(&Location { query: query.into(), ..Default::default() }, &Preferences::default(), &bindings, Language::De);
+        let language = found("Anzeigesprache");
+        assert_eq!((language.len(), language[0].heading.as_str()), (1, "Allgemein · Darstellung"));
+        let titles = found("Angaben Titel erkennen");
+        assert_eq!((titles[0].preference, titles[0].heading.as_str()), (PreferenceKey::ParseTitles, "Eintragsformular"));
+        let week = found("Woche Notiz");
+        let first = week.iter().find(|row| row.id.starts_with("feature:week")).unwrap();
+        assert_eq!((first.starts_group, first.heading.as_str()), (true, "Funktionen · Woche"));
+        // On its page the group says only its own name.
+        let general = rows(&Location::default(), &Preferences::default(), &bindings, Language::De);
+        let headings: Vec<_> = general.iter().filter(|row| !row.heading.is_empty()).map(|row| row.heading.as_str()).collect();
+        assert_eq!(headings, ["Design", "Fenster", "Darstellung", "Öffnen"]);
     }
 
     #[test]
@@ -423,7 +681,21 @@ mod tests {
         let prefs = Preferences::default();
         let rows = rows(&location, &prefs, &shortcuts::Bindings::default(), Language::De);
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids[..4], ["feature:notebook", "feature:day", "feature:day:title", "feature:day:entries"]);
+        assert_eq!(ids[..5], ["feature:calendar", "feature:notebook", "feature:day", "feature:day:title", "feature:day:entries"]);
+        // As the app: the calendar always on (muted), a view's parts as tick boxes.
+        let row = |rows: &[SettingsRow], id: &str| rows.iter().find(|row| row.id == id).cloned().unwrap();
+        let calendar = row(&rows, "feature:calendar");
+        assert_eq!((calendar.control, calendar.index, calendar.disabled), (RowControl::Toggle, 1, true));
+        assert!(!row(&rows, "feature:day").disabled);
+        assert_eq!(row(&rows, "feature:day:title").control, RowControl::Check);
+        // Only the day left, with only its title: neither can be switched off, and say so.
+        let mut alone = features;
+        for view in View::ALL { alone = alone.with_view(view, view == View::Day); }
+        for module in crate::features::modules_of(View::Day) { alone = alone.with_module(View::Day, module, module == Module::Title); }
+        let only = super::rows(&location, &Preferences { features: alone, ..prefs }, &shortcuts::Bindings::default(), Language::De);
+        let (day, title) = (row(&only, "feature:day"), row(&only, "feature:day:title"));
+        assert!(day.disabled && title.disabled && !row(&only, "feature:day:entries").disabled);
+        assert_eq!((day.detail.as_str(), title.detail.as_str()), (copy::LAST_VIEW[0], copy::LAST_PART[0]));
         assert!(!ids.contains(&"feature:day:evaluation"), "A day has no evaluation.");
         assert!(ids.contains(&"feature:year:board"));
         assert!(change_feature(&mut features, "feature:week:entries", true));
@@ -471,9 +743,64 @@ mod tests {
         let keys = |prefs: &Preferences| rows(&general, prefs, &bindings, Language::De).into_iter().map(|row| row.preference).collect::<Vec<_>>();
         assert!(keys(&prefs).contains(&PreferenceKey::ReopenAfter));
         let amount = rows(&general, &prefs, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::ReopenAfter).unwrap();
-        assert_eq!((amount.control, amount.value.as_str()), (RowControl::Amount, "20"));
+        assert_eq!((amount.control, amount.value.as_str(), amount.minimum, amount.maximum), (RowControl::Amount, "20", 1, 999));
+        // Its unit in the same row, as the number's segments.
+        let units: Vec<String> = amount.choices.iter().map(|name| name.to_string()).collect();
+        assert_eq!((amount.unit_key, amount.unit, units), (PreferenceKey::ReopenUnit, 0, vec!["Sekunden".to_string(), "Minuten".to_string()]));
+        assert!(!keys(&prefs).contains(&PreferenceKey::ReopenUnit), "No row of its own.");
         prefs.reopen_stay = false;
-        assert!(!keys(&prefs).contains(&PreferenceKey::ReopenAfter) && !keys(&prefs).contains(&PreferenceKey::ReopenUnit));
+        assert!(!keys(&prefs).contains(&PreferenceKey::ReopenAfter));
+    }
+
+    #[test]
+    fn each_option_gets_the_control_the_app_has() {
+        let bindings = shortcuts::Bindings::default();
+        let prefs = Preferences { reopen_stay: true, ..Default::default() };
+        let general = rows(&Location::default(), &prefs, &bindings, Language::De);
+        let control = |key| general.iter().find(|row| row.preference == key).map(|row| row.control);
+        // A few short values side by side, a switch with two names too; a plain switch stays one.
+        assert_eq!(control(PreferenceKey::Language), Some(RowControl::Segmented));
+        assert_eq!(control(PreferenceKey::Reopen), Some(RowControl::Segmented));
+        assert_eq!(control(PreferenceKey::Keycaps), Some(RowControl::Toggle));
+        // The designs as cards with what each is.
+        let look = general.iter().find(|row| row.preference == PreferenceKey::Look).unwrap();
+        assert_eq!((look.control, look.choices.row_count(), look.notes.row_count()), (RowControl::Cards, 4, 4));
+        assert_eq!(look.notes.row_data(3).unwrap().as_str(), "Terminalleisten, marmorierte Karten");
+        // Searching finds a design by what its card says.
+        let found = rows(&Location { query: "Handschrift".into(), ..Default::default() }, &prefs, &bindings, Language::De);
+        assert_eq!(found.iter().map(|row| row.preference).collect::<Vec<_>>(), [PreferenceKey::Look]);
+        // Too many or too long values stay a list.
+        let long = prefs.row(PreferenceKey::SyncMoment, "", "", &["Beim Öffnen", "Beim Schließen", "Alle paar Minuten"], &[]);
+        assert_eq!(long.control, RowControl::Choice);
+        // The colour field shows its colour.
+        let nebula = Preferences { look: Look::Nebula, ..prefs };
+        let color = rows(&Location::default(), &nebula, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::NebulaColor).unwrap();
+        let [r, g, b] = NEBULA_DEFAULT_COLOR;
+        assert_eq!((color.color_field, color.swatch), (true, slint::Color::from_rgb_u8(r, g, b)));
+    }
+
+    #[test]
+    fn delete_puts_an_option_back_as_it_was_at_first() {
+        let first = Preferences::default();
+        let mut prefs = Preferences { reopen_stay: true, reopen_after: 20, reopen_minutes: false, look: Look::Nebula, ..first };
+        prefs.set_nebula_color("#49b9a5").unwrap();
+        for key in [PreferenceKey::Reopen, PreferenceKey::ReopenAfter, PreferenceKey::Look, PreferenceKey::NebulaColor] {
+            assert!(prefs.differs(key), "{key:?}");
+        }
+        assert!(!prefs.differs(PreferenceKey::Language));
+        prefs.reopen_after = first.reopen_after;
+        assert!(prefs.differs(PreferenceKey::ReopenAfter), "The same number in seconds is not the default.");
+        prefs.reset(PreferenceKey::ReopenAfter).unwrap();
+        assert_eq!((prefs.reopen_after, prefs.reopen_minutes, prefs.reopen_stay), (first.reopen_after, first.reopen_minutes, true));
+        prefs.reset(PreferenceKey::NebulaColor).unwrap();
+        assert_eq!((prefs.nebula_color, prefs.differs(PreferenceKey::NebulaColor)), (None, false));
+        prefs.reset(PreferenceKey::Look).unwrap();
+        prefs.reset(PreferenceKey::Reopen).unwrap();
+        assert_eq!(prefs, first);
+        assert!(prefs.reset(PreferenceKey::Feature).is_none(), "The feature switches go by their id.");
+        // Its row says so (Entf then shows).
+        let changed = Preferences { look: Look::Journal, ..first }.row(PreferenceKey::Look, "", "", &["a", "b", "c", "d"], &[]);
+        assert!(changed.changed);
     }
 
     #[test]

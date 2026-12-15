@@ -33,8 +33,37 @@ pub struct Status {
     pub key_stored: bool,
     /// The browser sign-in is running.
     pub connecting: bool,
-    /// Said once in the window's footer: an automatic sync that needs the user (conflicts, failing again and again).
+    /// Shown in the footer until resolved: an automatic sync that needs the user (conflicts, failing again and again).
     pub notice: Option<String>,
+}
+
+#[test]
+fn reconnect_and_successful_sync_clear_old_footer_errors() {
+    let failed = Status { message: "expired".into(), notice: Some("retry failed".into()),
+        next_retry: Some(chrono::Local::now()), ..Default::default() };
+    let mut status = failed.clone();
+    status.clear_failure();
+    assert!(status.notice.is_none() && status.message.is_empty() && status.next_retry.is_none());
+    assert!(status.last_sync.is_none());
+    let mut status = failed;
+    status.synced();
+    assert!(status.notice.is_none() && status.message.is_empty() && status.next_retry.is_none());
+    assert!(status.last_sync.is_some());
+}
+
+impl Status {
+    fn clear_failure(&mut self) {
+        self.message.clear();
+        self.next_retry = None;
+        if self.conflicts.is_empty() { self.notice = None; }
+    }
+
+    fn synced(&mut self) {
+        self.state = State::Idle;
+        self.conflicts.clear();
+        self.clear_failure();
+        self.last_sync = Some(chrono::Local::now());
+    }
 }
 
 pub enum Command {
@@ -90,7 +119,6 @@ pub fn start(config: Config, moment: Moment, minutes: u32, changed: impl Fn(bool
 impl Drive {
     pub fn send(&self, command: Command) { if let Ok(tx) = self.tx.lock() { let _ = tx.send(command); } }
     pub fn status(&self) -> Status { self.status.lock().map(|s| s.clone()).unwrap_or_default() }
-    pub fn take_notice(&self) -> Option<String> { self.status.lock().ok().and_then(|mut s| s.notice.take()) }
     pub fn automatic(&self) -> bool { self.moment.lock().is_ok_and(|m| m.automatic()) }
     pub fn cancel_connect(&self) { self.cancel.store(true, Ordering::SeqCst); }
     pub fn set_prefs(&self, moment: Moment, minutes: u32) {
@@ -298,11 +326,9 @@ impl Worker {
                     if outcome == Outcome::Conflict {
                         s.state = State::Conflict;
                         s.conflicts = conflicts;
-                        if !interactive { s.notice = Some("Synchronisierung: widersprüchliche Änderungen. In den Einstellungen unter Synchronisierung auswählen, welche gelten.".into()); }
+                        s.notice = (!interactive).then(|| "Synchronisierung: widersprüchliche Änderungen. In den Einstellungen unter Synchronisierung auswählen, welche gelten.".into());
                     } else {
-                        s.state = State::Idle;
-                        s.conflicts.clear();
-                        s.last_sync = Some(chrono::Local::now());
+                        s.synced();
                     }
                 }, arrived);
             }
@@ -348,7 +374,7 @@ impl Worker {
             engine::resolve(store, &mut drive, &keys, &places, &pending, side)
         })();
         match result {
-            Ok(arrived) => self.update(|s| { s.state = State::Idle; s.conflicts.clear(); s.last_sync = Some(chrono::Local::now()); }, arrived),
+            Ok(arrived) => self.update(Status::synced, arrived),
             Err(message) => { self.update(|s| s.conflicts.clear(), false); self.failed(message, true); }
         }
         self.last_run = Some(Instant::now());
@@ -358,7 +384,7 @@ impl Worker {
     fn restore(&mut self) {
         let result = self.store().and_then(engine::restore);
         match result {
-            Ok(()) => self.update(|s| { s.state = State::Idle; s.message.clear(); }, true),
+            Ok(()) => self.update(|s| { s.state = State::Idle; s.clear_failure(); }, true),
             Err(message) => self.update(|s| { s.state = State::Error; s.message = message; }, false),
         }
         self.settle();
@@ -368,9 +394,16 @@ impl Worker {
         self.cancel.store(false, Ordering::SeqCst);
         self.update(|s| { s.connecting = true; s.message.clear(); if s.state == State::Error { s.state = State::Idle; } }, false);
         let result = cloud::connect(&self.config.secrets, client, secret, &self.cancel, |url| crate::open_notepad_link(url.to_owned()));
+        if result.is_ok() {
+            self.failures = 0;
+            self.retry_at = None;
+        }
         self.update(|s| {
             s.connecting = false;
-            if let Err(message) = &result { s.state = State::Error; s.message.clone_from(message); }
+            match &result {
+                Ok(()) => s.clear_failure(),
+                Err(message) => { s.state = State::Error; s.message.clone_from(message); }
+            }
         }, false);
         self.refresh();
         if result.is_ok() && self.moment.automatic() { self.soon = Some(Instant::now() + Duration::from_secs(2)); }

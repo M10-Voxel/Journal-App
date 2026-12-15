@@ -51,6 +51,8 @@ export component SettingsWindow inherits Window {
     callback system-menu(length, length);
     callback update-binding(string, string, int) -> string;
     callback set-preference(PreferenceKey, int) -> string;
+    // An option back to its default (Entf, or the arrow beside a changed number or text): the error, or "".
+    callback reset-preference(PreferenceKey) -> string;
     // A switch of F1 → Funktionen by its id (`feature:week:note` …), on or off.
     callback set-feature(string, bool) -> string;
     callback editable-row(int, int) -> int;
@@ -77,7 +79,7 @@ export component SettingsWindow inherits Window {
     private property <PickerColor> picker;
     private property <int> picker-part;
     private property <bool> entry-is-color: root.entry-row >= 0 && root.entry-row < root.rows.length
-        && root.rows[root.entry-row].id == "appearance:nebula-color";
+        && root.rows[root.entry-row].color-field;
     function update-picker(h: float, s: float, v: float) {
         root.picker = { hue: h, saturation: s, value: v, valid: true };
         entry-input.text = root.picker-hex(h, s, v);
@@ -105,6 +107,45 @@ export component SettingsWindow inherits Window {
         if result == "" { root.close-entry(); }
     }
     function amount-max(row: SettingsRow) -> int { return row.maximum > 0 ? row.maximum : 999; }
+    function amount-min(row: SettingsRow) -> int { return row.minimum > 0 ? row.minimum : 1; }
+    // Rows whose value ←/→ step through (wrapping round, as the Journal app's radio groups): a list, segments, cards.
+    function steps-choices(row: SettingsRow) -> bool {
+        return row.control == RowControl.choice || row.control == RowControl.segmented || row.control == RowControl.cards;
+    }
+    function step-choice(index: int, step: int) {
+        let row = root.rows[index];
+        if row.choices.length == 0 { return; }
+        root.error = root.set-preference(row.preference, Math.mod(row.index + step + row.choices.length, row.choices.length));
+    }
+    function step-amount(index: int, step: int) {
+        let row = root.rows[index];
+        root.amount-typed = "";
+        root.error = root.set-preference(row.preference, clamp(row.index + step, root.amount-min(row), root.amount-max(row)));
+    }
+    function next-unit(index: int) {
+        let row = root.rows[index];
+        if row.unit-key == PreferenceKey.none || row.choices.length == 0 { return; }
+        root.error = root.set-preference(row.unit-key, Math.mod(row.unit + 1, row.choices.length));
+    }
+    // A row chosen by the mouse without changing it (a row of segments, cards or a number).
+    function select-row(index: int) {
+        root.stop-recording();
+        root.area = SettingsFocus.options;
+        root.selected = index;
+        root.error = "";
+        search.focus();
+    }
+    // Back to the default: an option of the profile, or a shortcut.
+    function reset-row(index: int) {
+        if index < 0 || index >= root.rows.length { return; }
+        let row = root.rows[index];
+        if row.preference != PreferenceKey.none && row.preference != PreferenceKey.feature {
+            root.selected = index;
+            root.area = SettingsFocus.options;
+            root.error = root.reset-preference(row.preference);
+            search.focus();
+        } else if row.changed { root.reset-binding(index); }
+    }
     function clear-selection() {
         root.stop-recording();
         root.selected = -1;
@@ -157,13 +198,20 @@ export component SettingsWindow inherits Window {
         root.area = SettingsFocus.options;
         root.selected = index;
         root.error = "";
-        if row.control == RowControl.toggle && row.preference == PreferenceKey.feature {
+        if row.disabled { search.focus(); return; }
+        if (row.control == RowControl.toggle || row.control == RowControl.check) && row.preference == PreferenceKey.feature {
             root.error = root.set-feature(row.id, row.index == 0);
         } else if row.control == RowControl.toggle {
             root.error = root.set-preference(row.preference, 1 - row.index);
         } else if row.control == RowControl.choice {
             root.choice-index = row.index;
             root.choice-row = index;
+        } else if row.control == RowControl.segmented || row.control == RowControl.cards {
+            // Enter on a row of segments or cards: the next one, as a click on it would.
+            root.step-choice(index, 1);
+        } else if row.control == RowControl.amount {
+            // Enter on a number: its other unit.
+            root.next-unit(index);
         } else if row.control == RowControl.action {
             root.error = root.run-action(row.id);
         } else if row.control == RowControl.text {
@@ -289,14 +337,24 @@ export component SettingsWindow inherits Window {
             if root.area == SettingsFocus.categories && (raw.text == Key.RightArrow || raw.text == Key.Return || raw.text == " ") {
                 root.keyboard-focus = true; root.select-option(0, 1); return accept;
             }
+            // Pos1/Ende: the first or the last page (as the Journal app's tabs).
+            if root.area == SettingsFocus.categories && (raw.text == Key.Home || raw.text == Key.End) {
+                root.keyboard-focus = true; root.visit(raw.text == Key.Home ? 0 : root.categories.length - 1); return accept;
+            }
+            // A list, segments or cards: ←/→ the previous or next value, without opening anything.
+            if root.area == SettingsFocus.options && root.selected >= 0 && root.selected < root.rows.length && root.steps-choices(root.rows[root.selected])
+                && !root.rows[root.selected].disabled && !raw.modifiers.control && !raw.modifiers.alt
+                && (raw.text == Key.LeftArrow || raw.text == Key.RightArrow) {
+                root.keyboard-focus = true;
+                root.step-choice(root.selected, raw.text == Key.RightArrow ? 1 : -1);
+                return accept;
+            }
             // A number (how long the view is kept): ←/→ by one (Shift: by ten), digits typed, Backspace takes one back.
             if root.area == SettingsFocus.options && root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].control == RowControl.amount
                 && !raw.modifiers.control && !raw.modifiers.alt {
                 let row = root.rows[root.selected];
                 if raw.text == Key.LeftArrow || raw.text == Key.RightArrow {
-                    let step = (raw.text == Key.RightArrow ? 1 : -1) * (raw.modifiers.shift ? 10 : 1);
-                    root.amount-typed = "";
-                    root.error = root.set-preference(row.preference, clamp(row.index + step, 1, root.amount-max(row)));
+                    root.step-amount(root.selected, (raw.text == Key.RightArrow ? 1 : -1) * (raw.modifiers.shift ? 10 : 1));
                     return accept;
                 }
                 if raw.text >= "0" && raw.text <= "9" && raw.text.character-count == 1 {
@@ -325,8 +383,10 @@ export component SettingsWindow inherits Window {
                 }
                 return accept;
             }
-            if raw.text == Key.Delete && root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].changed {
-                root.reset-binding(root.selected); return accept;
+            // Entf: the chosen option or shortcut back to its default.
+            if raw.text == Key.Delete && root.area == SettingsFocus.options && root.selected >= 0 && root.selected < root.rows.length
+                && !root.rows[root.selected].disabled {
+                root.reset-row(root.selected); return accept;
             }
             reject
         }
@@ -501,11 +561,14 @@ export component SettingsWindow inherits Window {
                 }
                 for row[i] in root.rows: VerticalLayout {
                     if row.starts-group && i > 0: Rectangle { height: Theme.settings-padding; }
+                    // A group's head as the Journal app's: small, muted, in capitals.
                     if row.heading != "": Rectangle {
                         height: Theme.settings-section-height;
                         Text {
                             x: Theme.settings-row-inset; width: parent.width - self.x * 2;
-                            text: row.heading; color: Theme.settings-text; font-weight: Theme.settings-label-weight; vertical-alignment: center;
+                            text: row.heading.to-uppercase(); color: Theme.settings-secondary-text; vertical-alignment: center;
+                            font-size: Theme.settings-section-size; font-weight: Theme.settings-section-weight;
+                            letter-spacing: Theme.settings-section-spacing; overflow: elide;
                         }
                     }
                     option := SettingsOption {
@@ -530,7 +593,17 @@ export component SettingsWindow inherits Window {
                             root.anchor-top = self.screen-y; root.anchor-height = self.height;
                             root.activate(i);
                         }
-                        reset => { root.keyboard-focus = false; root.reset-binding(i); }
+                        select => { root.keyboard-focus = false; root.select-row(i); }
+                        choose(c) => {
+                            root.keyboard-focus = false; root.select-row(i);
+                            root.error = root.set-preference(row.preference, c);
+                        }
+                        choose-unit(u) => {
+                            root.keyboard-focus = false; root.select-row(i);
+                            root.error = root.set-preference(row.unit-key, u);
+                        }
+                        step(s) => { root.keyboard-focus = false; root.select-row(i); root.step-amount(i, s); }
+                        reset => { root.keyboard-focus = false; root.reset-row(i); }
                     }
                 }
                 if root.rows.length == 0 && !root.panel: Text {

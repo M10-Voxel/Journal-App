@@ -136,7 +136,7 @@ pub fn rows(prefs: &Prefs, bindings: &crate::shortcuts::Bindings, language: Lang
     let choices: Vec<&str> = SLOTS.iter().map(|slot| tr(*slot, language)).collect();
     if fits(&format!("{name} {title} {detail} {}", choices.join(" "))) {
         let index = prefs.now_slot.index();
-        rows.push(SettingsRow { preference: PreferenceKey::InfoNowSlot, control: RowControl::Choice, starts_group: true, heading: name.into(),
+        rows.push(SettingsRow { preference: PreferenceKey::InfoNowSlot, control: RowControl::Segmented, starts_group: true, heading: name.into(),
             action: title.into(), detail: detail.into(), value: choices[index].into(), index: index as i32,
             choices: crate::strings(choices.iter().map(|choice| choice.to_string())), ..Default::default() });
         first = false;
@@ -674,7 +674,7 @@ mod tests {
         let found = rows(&on, &bindings, Language::De, "");
         let ids: Vec<String> = found.iter().map(|row| row.id.to_string()).collect();
         assert_eq!(ids, ["infobar:mouse", "infobar:enabled", "infobar-toggle", "", "infobar:clock", "infobar:date", "infobar:system", "infobar:values"]);
-        let place = found.iter().find(|row| row.control == RowControl::Choice).unwrap();
+        let place = found.iter().find(|row| row.control == RowControl::Segmented).unwrap();
         assert_eq!((place.heading.as_str(), place.preference, place.value.as_str()), ("Jetzt", PreferenceKey::InfoNowSlot, "Mitte"));
         let only_date = Prefs { clock: false, values: false, system: false, ..on };
         let date = rows(&only_date, &bindings, Language::De, "").into_iter().find(|row| row.id == "infobar:date").unwrap();

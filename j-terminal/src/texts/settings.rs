@@ -35,10 +35,12 @@ impl Page {
 
 // ----- F1 → Funktionen (the app's FeatureSettings) -----
 use crate::features::{Module, View};
+pub const FEATURE_CALENDAR: (Text, Text) = (["Kalender", "Calendar"], ["Immer an.", "Always on."]);
 pub const FEATURE_NOTEBOOK: (Text, Text) = (["Notizen", "Notes"], ["Der Notizblock mit allen Zetteln (Strg+N).", "The notebook with all its notes (Ctrl+N)."]);
 pub const VIEW_DETAIL: Text = ["Links neben dem Kalender; Strg+Tab wechselt zwischen den Ansichten.", "At the left beside the calendar; Ctrl+Tab switches between the views."];
 pub const NOTEBOOK_OFF: Text = ["Der Notizblock ist in F1 → Funktionen ausgeschaltet.", "The notebook is switched off in F1 → Features."];
 pub const LAST_VIEW: Text = ["Eine Ansicht bleibt immer an.", "One view always stays on."];
+pub const LAST_PART: Text = ["Mindestens ein Bereich bleibt an.", "At least one part stays on."];
 pub fn view_name(view: View) -> Text {
     [["Tag", "Day"], ["Woche", "Week"], ["Monat", "Month"], ["Quartal", "Quarter"], ["Jahr", "Year"]][view.index()]
 }
@@ -60,11 +62,13 @@ pub fn module_text(module: Module, view: View) -> (Text, Text) {
     }
 }
 
+/// An option of F1 in words. How it is kept and which control it gets: `Preferences::field` (settings.rs).
 pub struct OptionText {
     pub key: PreferenceKey,
     pub title: Text,
     pub detail: Text,
-    /// Empty for switches.
+    /// A choice's values in the order of its `settings::Choices`, a switch's two names (off first), or the names of a
+    /// number's unit. Empty for a plain switch, a number without a unit or a typed field.
     pub choices: &'static [Text],
 }
 
@@ -76,8 +80,17 @@ pub struct Group {
 
 use PreferenceKey::*;
 const NO_HEADING: Text = ["", ""];
+/// The options of F1 by page and group, in reading order. Whether one is offered now: `Preferences::shown`.
 pub const GROUPS: &[Group] = &[
-    Group { page: Page::General, heading: NO_HEADING, options: &[
+    Group { page: Page::General, heading: ["Design", "Design"], options: &[
+        OptionText { key: Look, title: ["Aussehen", "Look"],
+            detail: ["Gilt für das Terminal als Fenster. Angedockt sieht es aus wie Raycast.", "For the terminal as a window. Docked, it looks like Raycast."],
+            choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"], ["Nebula", "Nebula"]] },
+        OptionText { key: NebulaColor, title: ["Nebula-Primärfarbe", "Nebula primary color"],
+            detail: ["Farbton und Helligkeit im Farbwähler einstellen oder einen Hex-Code eingeben.", "Choose the hue and brightness visually or enter a hex color."],
+            choices: &[] },
+    ] },
+    Group { page: Page::General, heading: ["Fenster", "Window"], options: &[
         OptionText { key: TerminalStyle, title: ["Terminal-Stil", "Terminal style"],
             detail: ["Als Fenster oder oben am Bildschirmrand angedockt (Strg+Alt+Leertaste). Angedockt zeigt die Tagesansicht zuerst die Einträge. Strg und die Maus am oberen Rand öffnen es dort.",
                 "As a window, or docked at the top edge of the screen (Ctrl+Alt+Space). Docked, the day view opens on entries. Ctrl and the mouse at the top edge open it there."],
@@ -88,10 +101,6 @@ pub const GROUPS: &[Group] = &[
         OptionText { key: WindowPosition, title: ["Fensterposition", "Window position"],
             detail: ["Öffnet das Terminal auf dem Bildschirm mit dem Mauszeiger.", "Place the terminal on the display that contains the pointer."],
             choices: &[["Oben zentriert", "Top center"], ["Bildschirmmitte", "Center of screen"]] },
-        OptionText { key: Look, title: ["Aussehen", "Look"],
-            detail: ["Raycast, Journal auf hellem oder dunklem Lavendelpapier oder Nebula mit Terminalleisten und marmorierten Terminkarten. Angedockt gilt Raycast.",
-                "Raycast, Journal on light or dark lavender paper, or Nebula with terminal headers and marbled event tickets. The dock uses Raycast."],
-            choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"], ["Nebula", "Nebula"]] },
     ] },
     Group { page: Page::General, heading: ["Darstellung", "Appearance"], options: &[
         OptionText { key: Language, title: ["Sprache", "Language"], detail: ["Anzeigesprache für J-TerminaL.", "Display language for J-TerminaL."],
@@ -111,7 +120,7 @@ pub const GROUPS: &[Group] = &[
         OptionText { key: Keycaps, title: ["Tastenkürzel in der Fußzeile", "Shortcut hints in the footer"],
             detail: ["Zeigt neben jeder Aktion die zugehörigen Tasten.", "Show the assigned keys beside each action."], choices: &[] },
     ] },
-    Group { page: Page::General, heading: NO_HEADING, options: &[
+    Group { page: Page::General, heading: ["Öffnen", "Opening"], options: &[
         OptionText { key: StartView, title: ["Startansicht", "Opening view"],
             detail: ["Wähle die Ansicht für den nächsten Aufruf. Ein offener Entwurf bleibt erhalten.", "Choose the view shown when you open the terminal. An open draft is preserved."],
             choices: &[["Tagesansicht", "Day view"], ["Eintragsformular", "Entry form"]] },
@@ -119,10 +128,10 @@ pub const GROUPS: &[Group] = &[
             detail: ["Zeigt beim nächsten Aufruf den aktuellen Tag.", "Show the current day the next time you open the terminal."], choices: &[] },
         OptionText { key: Reopen, title: ["Beim erneuten Öffnen", "When opened again"],
             detail: ["Startansicht oder dort weitermachen, wo du warst (Formular, Notizblock, Pinnwand, Auswertung).", "The opening view, or carry on where you were (form, notebook, board, analysis)."],
-            choices: &[["Zur Startansicht", "Opening view"], ["Dort bleiben, wo ich war", "Stay where I was"]] },
+            choices: &[["Zur Startansicht", "Opening view"], ["Weitermachen", "Carry on"]] },
         OptionText { key: ReopenAfter, title: ["Zurück zur Startansicht nach", "Back to the opening view after"],
-            detail: ["So lange bleibt die Ansicht nach dem Schließen erhalten. ←/→ ändern, Ziffern tippen.", "How long the view is kept after closing. ←/→ to change, or type digits."], choices: &[] },
-        OptionText { key: ReopenUnit, title: ["Einheit", "Unit"], detail: ["", ""],
+            detail: ["So lange bleibt die Ansicht nach dem Schließen erhalten. ←/→ ändern, Ziffern tippen, Enter wechselt die Einheit.",
+                "How long the view is kept after closing. ←/→ to change, type digits, Enter switches the unit."],
             choices: &[["Sekunden", "Seconds"], ["Minuten", "Minutes"]] },
     ] },
     Group { page: Page::Entry, heading: NO_HEADING, options: &[
@@ -144,12 +153,15 @@ pub const GROUPS: &[Group] = &[
     ] },
 ];
 
+/// The notes under a choice's values: such a choice is shown as cards (the designs, as the app's).
+pub fn choice_notes(key: PreferenceKey) -> &'static [Text] {
+    match key {
+        Look => &[["Ruhig und dunkel, mit Glas", "Calm and dark, with glass"], ["Lavendelpapier und Handschrift", "Lavender paper and handwriting"],
+            ["Dunkles Papier, helle Tinte", "Dark paper, pale ink"], ["Terminalleisten, marmorierte Karten", "Terminal bars, marbled tickets"]],
+        _ => &[],
+    }
+}
 
-pub const NEBULA_COLOR: Text = ["Nebula-Primärfarbe", "Nebula primary color"];
-pub const NEBULA_COLOR_DETAIL: Text = [
-    "Farbton und Helligkeit im Farbwähler einstellen oder einen Hex-Code eingeben.",
-    "Choose the hue and brightness visually or enter a hex color.",
-];
 pub const NEBULA_COLOR_ERROR: Text = ["Gib eine Farbe als #RRGGBB ein.", "Enter a color as #RRGGBB."];
 
 pub const APPLY_COLOR: Text = ["Anwenden", "Apply"];
