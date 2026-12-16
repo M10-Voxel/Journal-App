@@ -216,6 +216,7 @@ pub async fn mail_decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use journal_core::mail_service::{Message, matches_filter};
     use std::path::Path;
     fn account() -> Account { serde_json::from_value(serde_json::json!({"id":uuid::Uuid::new_v4().to_string(),"provider":"custom","label":"Test","email":"test@example.org","protocol":"imap","host":"imap.example.org","port":993,"security":"tls","username":"","enabled":true})).unwrap() }
     #[test]

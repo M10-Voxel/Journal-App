@@ -109,7 +109,7 @@ pub fn validate(account: &mut Account) -> Result<()> {
     account.days = account.days.clamp(1, 90);
     Ok(())
 }
-fn matches_filter(account: &Account, message: &Message) -> bool {
+pub fn matches_filter(account: &Account, message: &Message) -> bool {
     let sender = message.sender.to_lowercase();
     let addresses: Vec<_> = account.senders.split([',', ';', '\n']).map(str::trim).filter(|s| !s.is_empty()).collect();
     let sender_ok = addresses.is_empty() || addresses.iter().any(|value| {
