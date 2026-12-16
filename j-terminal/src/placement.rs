@@ -11,8 +11,9 @@ impl Screen {
     }
 }
 
-/// The share of the screen's height above the window.
-const FROM_TOP: f64 = 0.2;
+/// The gap above the window in logical pixels, the same on every screen: a share of the height would push the window
+/// against the lower edge of a small laptop screen.
+const FROM_TOP: f64 = 16.0;
 
 /// The screen under the mouse, else the first one.
 pub fn pick(screens: &[Screen], mouse: Option<(i32, i32)>) -> Option<Screen> {
@@ -23,7 +24,7 @@ pub fn pick(screens: &[Screen], mouse: Option<(i32, i32)>) -> Option<Screen> {
 pub fn top_center(screen: Screen, width: f32) -> (i32, i32) {
     let width = (width as f64 * screen.scale).round() as i32;
     let x = centered_left(screen, width);
-    let y = screen.top + (screen.height as f64 * FROM_TOP).round() as i32;
+    let y = screen.top + (FROM_TOP * screen.scale).round() as i32;
     (x, y)
 }
 
@@ -32,7 +33,7 @@ pub fn centered_left(screen: Screen, width: i32) -> i32 {
     screen.left + (screen.width - width).max(0) / 2
 }
 
-/// The usable monitor rectangle excludes the Windows taskbar and docked toolbars.
+/// The usable monitor rectangle excludes the Windows taskbar and toolbars docked to a screen edge.
 pub fn work_area(screen: Screen) -> Screen {
     #[cfg(windows)]
     {
@@ -67,12 +68,20 @@ mod tests {
 
     #[test]
     fn centred_near_the_top() {
-        assert_eq!(top_center(MAIN, 640.0), (640, 216));
+        assert_eq!(top_center(MAIN, 640.0), (640, 16));
     }
 
     #[test]
     fn scaled_to_the_screen() {
-        assert_eq!(top_center(LEFT, 640.0), (-3840 + (2560 - 960) / 2, 288));
+        assert_eq!(top_center(LEFT, 640.0), (-3840 + (2560 - 960) / 2, 24));
+    }
+
+    #[test]
+    fn at_the_top_of_a_small_laptop_screen_too() {
+        let laptop = Screen { left: 0, top: 0, width: 1366, height: 728, scale: 1.0 };
+        assert_eq!(top_center(laptop, 1240.0), (63, 16));
+        // Below a toolbar docked to the upper edge.
+        assert_eq!(top_center(Screen { top: 48, ..laptop }, 1240.0).1, 64);
     }
 
     #[test]

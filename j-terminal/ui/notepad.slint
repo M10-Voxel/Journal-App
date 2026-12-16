@@ -79,8 +79,7 @@ export component NotepadAction inherits Rectangle {
 
 export component NotepadEditor inherits VerticalLayout {
     in property <string> heading;
-    // Room kept free at the right of the top line (× of a window apart).
-    in property <length> end-space;
+
     in property <string> date;
     in property <string> title-label;
     in property <string> body-label;
@@ -227,8 +226,7 @@ export component NotepadEditor inherits VerticalLayout {
     // The top line, as everywhere: back (Esc), where one is; creating and saving are the footer's main action.
     Rectangle {
         height: Theme.line-height;
-        // In a window apart its top line moves the window where nothing else takes the mouse.
-        if root.end-space > 0px: WindowMoveArea { x: -Theme.padding; y: 0px; width: parent.width + Theme.padding * 2; height: parent.height; }
+
         HorizontalLayout {
             spacing: Theme.gap;
             Rectangle {
@@ -263,7 +261,7 @@ export component NotepadEditor inherits VerticalLayout {
                     clicked => { root.tool(item.id); }
                 }
             }
-            if root.end-space > 0px: Rectangle { width: root.end-space - Theme.padding; }
+    
         }
         Rectangle { x: -Theme.padding; y: parent.height - self.height; width: parent.width + Theme.padding * 2; height: Theme.border-width; background: Theme.divider; }
     }

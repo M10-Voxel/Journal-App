@@ -1125,14 +1125,23 @@ fn chart_edits_only_the_chosen_value_and_day() {
     press(f, K::Char('2'));
     f.day_key(K::Tab, Keys { shift: true, ..Default::default() });
     press(f, K::Up);
-    for _ in 0..4 { press(f, K::BackTab); }
+    for _ in 0..9 { press(f, K::BackTab); }
+    assert_eq!(f.pane.chart_back(), Some(6), "All seven days shown can be edited.");
+    press(f, K::Char('7'));
+    for _ in 0..3 { press(f, K::Tab); }
     assert_eq!(f.pane.chart_back(), Some(3));
     press(f, K::Char('-'));
     press(f, K::Char('3'));
-    assert!(!f.with_pane(|p, cx| p.chart_point(cx, 4, Some(15))).changed);
+    assert!(!f.with_pane(|p, cx| p.chart_point(cx, 7, Some(15))).changed);
     press(f, K::Tab);
     assert_eq!(f.pane.chart_back(), Some(2));
     assert!(f.with_pane(|p, cx| p.chart_point(cx, 2, Some(10))).changed);
+    press(f, K::Escape);
+    // The mouse on a point: that value on that day is chosen, nothing is written.
+    let picked = f.with_pane(|p, cx| p.chart_pick(cx, "rating".into(), 4));
+    assert!(!picked.changed && f.pane.chart_back() == Some(4));
+    press(f, K::Up);
+    f.with_pane(|p, cx| p.chart_pick(cx, "energy".into(), 0));
     press(f, K::Escape);
     press(f, K::Down);
     press(f, K::Space);
@@ -1143,6 +1152,8 @@ fn chart_edits_only_the_chosen_value_and_day() {
     assert_eq!(days["2026-10-30"].scales["energy"], 10.0);
     assert_eq!(days["2026-10-29"].scales["energy"], -3.0);
     assert!(days["2026-10-28"].scales.is_empty());
+    assert_eq!(days["2026-10-28"].rating, Some(7.0));
+    assert_eq!(days["2026-10-26"].scales["energy"], 7.0);
     assert!(days["2026-11-01"].items["walk"].done);
     assert_eq!(f.day_shown(), d("2026-11-01"));
     press(f, K::PageUp);
@@ -1161,6 +1172,50 @@ fn chart_edits_only_the_chosen_value_and_day() {
     assert_eq!(f.pane.chart_back(), None);
     f.set_view(crate::features::View::Week);
     assert_eq!(f.day_page(), Page::Combined);
+}
+
+#[test]
+fn the_view_switch_shows_where_another_view_has_the_same_parts() {
+    use crate::{day::Page, features::{Features, Module::*, View}};
+    let mut t = test();
+    let f = &mut t.form;
+    f.key(Key::Escape, NONE);
+    let only = |parts: &[(View, &[crate::features::Module])]| {
+        let mut features = Features::default();
+        for view in View::ALL {
+            let wanted = parts.iter().find(|(known, _)| *known == view).map(|(_, list)| *list);
+            if let Some(list) = wanted {
+                for part in list { features = features.with_module(view, *part, true); }
+                for part in crate::features::modules_of(view).filter(|part| !list.contains(part)) { features = features.with_module(view, part, false); }
+            }
+            features = features.with_view(view, wanted.is_some());
+        }
+        features
+    };
+    f.preferences.features = only(&[(View::Day, &[Entries, Rating, Activities]), (View::Week, &[Evaluation])]);
+    assert!(!f.view_switch(), "The week has nothing of its own to show.");
+    // Two pages: the week's rating counts on the values' page only, its note beside the entries.
+    f.preferences.day_pages = true;
+    f.preferences.features = only(&[(View::Day, &[Entries, Rating]), (View::Week, &[Rating])]);
+    assert_eq!((f.day_page(), f.view_switch()), (Page::Entries, false));
+    f.turn_day(true);
+    assert_eq!((f.day_page(), f.view_switch()), (Page::Chart, true));
+    f.set_view(View::Week);
+    assert!(f.view_switch(), "And back again.");
+    f.set_view(View::Day);
+    assert_eq!(f.day_page(), Page::Chart, "On the page it was left on.");
+    f.preferences.features = only(&[(View::Day, &[Entries, Rating]), (View::Week, &[Note])]);
+    assert!(!f.view_switch());
+    f.turn_day(false);
+    assert_eq!((f.day_page(), f.view_switch()), (Page::Entries, true));
+    f.set_view(View::Week);
+    assert!(f.view().day.rows.iter().any(|row| row.kind == crate::day_view::RowKind::Note), "The week's note is there.");
+    // A day's own note stands with its entries.
+    f.set_view(View::Day);
+    f.preferences.features = only(&[(View::Day, &[Entries, Note, Rating])]);
+    assert!(f.day_page() == Page::Entries && f.view().day.rows.iter().any(|row| row.kind == crate::day_view::RowKind::Note));
+    f.turn_day(true);
+    assert!(!f.view().day.rows.iter().any(|row| row.kind == crate::day_view::RowKind::Note));
 }
 
 #[test]

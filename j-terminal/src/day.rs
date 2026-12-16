@@ -231,7 +231,7 @@ pub struct Cell { pub label: String, pub date: NaiveDate, pub in_month: bool, pu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page { Combined, Entries, Chart }
 
-pub const EDIT_BACK: usize = 3;
+pub const EDIT_BACK: usize = day_view::CHART_DAYS - 1;
 
 /// What the day view needs from the rest: the store and the warm data, the day shown and the clock.
 pub struct Ctx<'a> {
@@ -837,6 +837,14 @@ impl DayPane {
         self.chart_back = back;
         self.typed.clear();
         Out { focus: true, ..Out::default() }
+    }
+
+    /// A click on a point of the chart (or on a day while nothing is being edited): that value on that day is chosen,
+    /// nothing is written.
+    pub fn chart_pick(&mut self, cx: &mut Ctx, id: String, back: usize) -> Out {
+        if cx.page != Page::Chart || back > EDIT_BACK { return Out::default(); }
+        self.cursor = Some(Item::Value(id));
+        self.chart_focus(Some(back))
     }
 
     pub fn chart_point(&mut self, cx: &mut Ctx, back: usize, value: Option<i64>) -> Out {

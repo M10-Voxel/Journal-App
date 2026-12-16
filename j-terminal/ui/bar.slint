@@ -82,6 +82,27 @@ component DayKey inherits KeycapFace {
     height: Theme.accessory-height - 2 * self.y;
 }
 
+// A view's name in the switch beside the search.
+component ViewWord inherits Rectangle {
+    in property <string> name;
+    in property <bool> current;
+    out property <length> word-width: word.preferred-width + Theme.accessory-inset;
+    callback clicked <=> touch.clicked;
+    border-radius: Theme.block-radius;
+    background: Theme.journal ? transparent : root.current ? Theme.row-selection : touch.has-hover ? Theme.hover : transparent;
+    if Theme.journal: DayKey {
+        width: parent.width - 2 * self.x;
+        lit: root.current || touch.has-hover;
+    }
+    word := Text {
+        height: parent.height;
+        text: root.name; font-family: Theme.hand-font; font-size: Theme.row-size; font-weight: Theme.heading-weight;
+        color: Theme.journal ? Theme.keycap-text : root.current ? Theme.accent : Theme.muted;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    touch := TouchArea { mouse-cursor: MouseCursor.default; }
+}
+
 // A small square that reacts to the pointer: an icon to click.
 component IconSpot inherits Rectangle {
     in property <image> icon;
@@ -169,7 +190,7 @@ import { TagEditor, TagEditorUi, TagIcon } from "tag-editor.slint";
 import { CaptionButton, CaptionAction } from "settings-controls.slint";
 export { TagEditorUi, TagIcon }
 export { ReminderWindow, ReminderCard } from "reminder.slint";
-export { InfoBarWindow, InfoMeter } from "infobar.slint";
+
 export { InkShape, InkDocument, BoardUi, BoardTile, BoardThread, BoardGroup, BoardBox, BoardHit, BoardTool, FloatingBoardNote } from "board.slint";
 // A gap of a template's title: a field of its own, its hint grey while it is empty. The bar gives it the keyboard and
 // its text (a new title, Esc) itself.
@@ -325,7 +346,7 @@ export component Bar inherits Window {
     in property <length> cal-caret-w;
     in property <length> cal-caret-h;
     in property <bool> cal-focus;
-    changed cal-focus => { if root.stacked { page-scroll.content-y = root.cal-focus ? min(0px, root.stage-height - root.full-height) : 0px; } }
+    changed cal-focus => { if root.stacked { page-scroll.content-y = root.cal-focus ? min(0px, root.height - root.full-height) : 0px; } }
     callback cal-mouse(int, int, length, length, bool);
     callback ticket-preview-entry(int) -> EntryPreview;
     callback calendar-hover-preview(length, length) -> EntryPreview;
@@ -347,18 +368,14 @@ export component Bar inherits Window {
     in property <int> command-selected;
     in property <bool> searching;
     in property <string> search-empty;
-    in property <string> commands-label;
     in property <string> clear-label;
     in-out property <string> search-text <=> search.text;
     callback search-edited(string, int);
     callback search-cursor-moved(string, int);
     public function place-search-cursor(offset: int) { search.set-selection-offsets(offset, offset); }
-    function toggle-command-query() {
-        let query = search.text == "" ? "/" : "";
-        let cursor = query == "" ? 0 : 1;
-        search.text = query;
-        search.set-selection-offsets(cursor, cursor);
-        root.search-edited(query, cursor);
+    function clear-search() {
+        search.text = "";
+        root.search-edited("", 0);
         search.focus();
     }
     callback command-chosen(int);
@@ -439,18 +456,15 @@ export component Bar inherits Window {
     in property <[DayRow]> day-rows;
     in property <[DayRow]> day-footer-rows;
     in property <length> day-footer-height;
-    // Docked with `/Bewertung` or `/Aktivitäten`: only the bottom part (values or activities), over the whole height.
-    in property <bool> day-footer-only;
     in property <bool> day-pages;
     in property <bool> chart-page;
     in property <string> turn-label;
     in property <string> chart-empty;
     in property <[string]> chart-dates;
     in property <int> chart-back;
-    in property <int> chart-editable;
     in property <int> chart-selected;
     callback turn-day(bool);
-    out property <length> turn-top: root.dock-inset - root.slide + page-scroll.content-y + Theme.line-height + Theme.border-width;
+    out property <length> turn-top: page-scroll.content-y + Theme.line-height + Theme.border-width;
     private property <image> sheet;
     private property <image> empty-sheet;
     private property <duration> turn-start;
@@ -468,6 +482,7 @@ export component Bar inherits Window {
     in property <int> chart-high;
     out property <length> day-page-height: root.preferred-pane-height - Theme.line-height - Theme.footer-height - Theme.border-width;
     callback chart-point(int, int, bool);
+    callback chart-pick(int, int);
     in property <bool> day-focus-footer;
     in property <string> day-title-placeholder;
     in property <string> day-edit-text;
@@ -607,47 +622,30 @@ export component Bar inherits Window {
     }
     pure function mods(shift: bool, control: bool, alt: bool) -> int { return (shift ? 1 : 0) + (control ? 2 : 0) + (alt ? 4 : 0); }
 
-    // Docked at the top edge of the screen (F1 → Terminal-Stil): smaller, coming down out of the edge. Its top
-    // `dock-inset` lies above the screen (Windows rounds the window's corners, only the bottom ones show), so everything
-    // stands that much lower in the window.
-    in property <bool> docked;
-    // While the docked window comes out of the edge: how far its content still is above (main.rs `reveal`).
-    in property <length> slide;
-    // A window of its own beside the docked terminal (apart.rs): only the notepad, the board or the analysis, with ×
-    // at the right of the page's own top line (no caption of its own). Dragged at the empty parts of that line it moves;
-    // nothing else (no snapping, no maximizing).
-    in property <bool> apart;
-    in property <string> close-label;
-    property <length> apart-height: min(root.screen-height, Theme.apart-height);
-    property <length> dock-inset: root.docked ? Theme.infobar-radius : 0px;
-    // The room × takes at the right of the page's top line.
-    property <length> close-space: root.apart ? Theme.settings-chrome-width : 0px;
-    property <length> stage-height: root.height - root.dock-inset;
     in property <length> screen-width: Theme.width + Theme.border-width;
     in property <length> screen-height: Theme.calendar-height * 4;
     // The layout chosen in F1: 0 by the screen's width, 1 side by side, 2 one above the other.
     in property <int> orientation;
-    out property <bool> stacked: !root.docked && !root.apart && (root.orientation == 2 || (root.orientation == 0 && root.screen-width < Theme.width));
-    out property <length> content-width: BoardUi.maximized || root.apart ? min(root.screen-width, BoardUi.maximized ? root.screen-width : Theme.apart-width) : root.docked ? min(root.screen-width, Theme.dock-width)
+    out property <bool> stacked: root.orientation == 2 || (root.orientation == 0 && root.screen-width < Theme.width);
+    out property <length> content-width: BoardUi.maximized ? root.screen-width
         : root.stacked ? min(root.screen-width, Theme.calendar-width) : min(root.screen-width, Theme.width);
     // The notepad's width beside the calendar (dragged at its edge, 0: the theme's) and whether it takes the window.
     in-out property <length> notepad-width;
     in property <bool> notepad-wide;
     callback notepad-resized(length);
-    property <length> notepad-space: root.notepad-wide || root.apart ? root.content-width
+    property <length> notepad-space: root.notepad-wide ? root.content-width
         : clamp(root.notepad-width > 0px ? root.notepad-width : Theme.form-width, Theme.form-width, root.content-width - Theme.notepad-calendar-min);
-    out property <length> form-space: root.stacked ? root.content-width : root.notepad-open && !root.mail-review-open ? root.notepad-space : root.docked ? Theme.dock-form-width : Theme.form-width;
+    out property <length> form-space: root.stacked ? root.content-width : root.notepad-open && !root.mail-review-open ? root.notepad-space : Theme.form-width;
     // The calendar beside the left half (not while the notepad takes the whole window).
     property <bool> calendar-shown: root.stacked || root.form-space < root.content-width;
     property <length> stacked-height: min(root.screen-height, Theme.calendar-height * 2);
     property <length> preferred-pane-height: root.stacked
         ? max(root.day-pages && !root.notepad-open && !root.entry-open ? Theme.chart-min-pane : Theme.stacked-day-min-height, root.stacked-height * Theme.stacked-day-share)
-        : root.docked ? Theme.dock-height : Theme.calendar-height;
+        : Theme.calendar-height;
     property <length> natural-pane-height: max(layout.preferred-height + Theme.footer-height, root.preferred-pane-height);
     // The notepad stays on the screen: a long note scrolls inside it. The list of notes keeps the window's height (it
     // scrolls inside and follows its cursor), so the window does not grow while going through the notes.
-    property <length> pane-height: root.apart ? root.apart-height : root.docked && !root.notepad-open ? Theme.dock-height
-        : root.notepad-open && !root.stacked && root.notepad-panel == 1 ? root.preferred-pane-height
+    property <length> pane-height: root.notepad-open && !root.stacked && root.notepad-panel == 1 ? root.preferred-pane-height
         : root.notepad-open && !root.stacked
         ? min(root.natural-pane-height, max(root.preferred-pane-height, root.screen-height))
         : root.natural-pane-height;
@@ -657,7 +655,6 @@ export component Bar inherits Window {
     property <length> full-height: root.stacked ? root.pane-height + Theme.border-width + root.calendar-height : root.pane-height;
     // The board keeps the window's height: as the calendar beside the form, or as both above each other (vertical).
     out property <length> content-height: BoardUi.maximized ? root.screen-height
-        : root.apart ? root.apart-height
         : BoardUi.opened && !root.stacked ? min(root.screen-height, Theme.calendar-height) : min(root.full-height, root.screen-height);
     // The top line of the form: where the title's input begins and how much room the type and the flag leave it.
     property <length> title-x: Theme.padding + Theme.back-size + Theme.gap;
@@ -731,22 +728,17 @@ export component Bar inherits Window {
     changed notepad-open => { root.dismiss-preview(); }
     changed menu-open => { root.dismiss-preview(); }
     changed side-open => { root.dismiss-preview(); }
-    property <string> page-name: BoardUi.opened ? BoardUi.heading : AnalysisUi.opened ? AnalysisUi.heading : root.apart ? root.notepad-heading : "";
+    property <string> page-name: BoardUi.opened ? BoardUi.heading : AnalysisUi.opened ? AnalysisUi.heading : "";
     title: root.page-name != "" ? root.page-name + " · J-TerminaL" : "J-TerminaL";
     no-frame: true;
     always-on-top: true;
-    background: root.apart ? Theme.background : transparent;
+    background: transparent;
     width: root.content-width;
-    height: root.content-height + root.dock-inset;
+    height: root.content-height;
     default-font-family: Theme.ui-font;
     label-measure := Text { visible: false; width: 0px; height: 0px; text: root.longest-label; font-size: Theme.label-size; }
-    // Docked: the strip above the screen in the window's own colour (seen while it comes down).
-    if root.docked: Rectangle {
-        y: 0px; height: root.dock-inset + Theme.radius; width: root.width;
-        background: root.glass ? Theme.glass-background.with-alpha(Theme.surface-alpha) : Theme.background;
-    }
     FocusScope {
-        x: 0px; y: root.dock-inset - root.slide; width: root.width; height: root.stage-height;
+        x: 0px; y: 0px; width: root.width; height: root.height;
         capture-key-released(event) => {
             if event.text == " " { root.release-plan-space(); }
             reject
@@ -767,14 +759,6 @@ export component Bar inherits Window {
             // The analysis: its own keys; up, down and the page keys scroll it (its focus scope).
             if AnalysisUi.opened && event.text != Key.F1 {
                 if AnalysisUi.key(raw-event.text,KeyBindings.modifier-mask(raw-event),raw-event.repeat) { return accept; }
-                return reject;
-            }
-            // A window apart has only its page: none of the terminal's keys (Strg+N stays the notepad's).
-            if root.apart {
-                if event.modifiers.control && !event.modifiers.alt && (event.text == "n" || event.text == "N") {
-                    if !event.repeat { if event.modifiers.shift { root.notepad-new-note(); } else { root.open-notepad(); } }
-                    return accept;
-                }
                 return reject;
             }
             // Strg+Tab / Strg+Umschalt+Tab: the next or previous view at the left (day, week … year, those on).
@@ -833,17 +817,16 @@ export component Bar inherits Window {
     Rectangle {
         visible: !BoardUi.opened && !AnalysisUi.opened;
         background: root.glass ? Theme.glass-background.with-alpha(Theme.surface-alpha) : Theme.background;
-        border-radius: root.glass || root.dwm-frame || root.docked || root.apart ? 0px : Theme.radius;
+        border-radius: root.glass || root.dwm-frame ? 0px : Theme.radius;
         clip: true;
     // The journal look's faint glows, behind everything, fading out before the window's edges: one low in the left half,
     // one in the calendar's lower right.
-    if Theme.journal: Blot { size: Theme.blot-small; cx: self.size * 0.36; cy: root.stage-height - self.size * 0.36; }
-    if Theme.journal: Blot { size: Theme.blot-large; cx: root.width - self.size * 0.36; cy: root.stage-height - self.size * 0.36; }
+    if Theme.journal: Blot { size: Theme.blot-small; cx: self.size * 0.36; cy: root.height - self.size * 0.36; }
+    if Theme.journal: Blot { size: Theme.blot-large; cx: root.width - self.size * 0.36; cy: root.height - self.size * 0.36; }
     page-scroll := HoloScroll {
     changed content-y => { root.dismiss-preview(); }
-    x: 0px; y: 0px; width: root.width; height: root.stage-height;
-    // Apart only the notepad is in it (it scrolls itself); the top line has to move the window.
-    interactive: !root.dragging-dial && !root.apart
+    x: 0px; y: 0px; width: root.width; height: root.height;
+    interactive: !root.dragging-dial
         && (root.stacked || !root.mail-review-open);
     content-height: root.full-height;
     content-width: root.width;
@@ -920,23 +903,19 @@ export component Bar inherits Window {
                     x: parent.width - Theme.padding + Theme.accessory-gap - self.preferred-width;
                     width: self.preferred-width; height: parent.height;
                     spacing: 0px;
-                    if root.views.length <= 1 || search.text != "": Rectangle {
+                    if search.text != "": Rectangle {
                         width: Theme.accessory-height; height: self.width;
                         y: (parent.height - self.height) / 2;
                         accessible-role: button;
-                        accessible-label: search.text == "" ? root.commands-label : root.clear-label;
-                        accessible-action-default => { root.toggle-command-query(); }
+                        accessible-label: root.clear-label;
+                        accessible-action-default => { root.clear-search(); }
                         border-radius: Theme.block-radius;
                         background: Theme.row-fill(false, query-touch.has-hover, query-touch.pressed);
-                        if search.text == "": KeyCaps {
-                            width: self.preferred-width; x: (parent.width - self.width) / 2;
-                            caps: ["/"]; lit: query-touch.has-hover;
-                        }
-                        if search.text != "": Text {
+                        Text {
                             text: "×"; font-size: Theme.search-size; color: query-touch.has-hover ? Theme.strong : Theme.muted;
                             vertical-alignment: center; horizontal-alignment: center;
                         }
-                        query-touch := TouchArea { mouse-cursor: default; clicked => { root.toggle-command-query(); } }
+                        query-touch := TouchArea { mouse-cursor: default; clicked => { root.clear-search(); } }
                     }
                     // Today: an icon in the accent while today (or the period around it) is shown; elsewhere how far away it
                     // is ("in 3 d", "vor 2 Wochen"). A click goes back to today.
@@ -970,42 +949,36 @@ export component Bar inherits Window {
                         }
                         day-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { if !root.day-is-today { root.day-today(); } } }
                     }
-                    // The view switch: the view shown; the pointer on it shows all views on (a click takes one), the wheel
-                    // turns them. Only with more than one view on, and while nothing is searched.
+                    // The view switch: the view shown; a click goes on to the next one, the wheel turns them. The pointer on
+                    // it shows the others at its left (a click takes one), so the view shown stays under the pointer.
+                    // Only with more than one view to show, and while nothing is searched.
                     if root.views.length > 1 && search.text == "": view-switch := Rectangle {
                         height: Theme.accessory-height; y: (parent.height - self.height) / 2;
                         width: view-words.preferred-width;
                         border-radius: Theme.block-radius;
                         background: view-touch.has-hover && !Theme.journal ? Theme.hover : transparent;
                         accessible-role: button; accessible-label: root.view-switch-label;
-                        // Only over the words, not their inset at the edges: there the views opened without a word to
-                        // take under the pointer.
+                        accessible-action-default => { root.view-step(1); }
+                        // The words lie inside it: beside it they would keep the pointer from it, and nothing would open.
                         view-touch := TouchArea {
-                            x: Theme.accessory-inset / 2; width: parent.width - Theme.accessory-inset;
                             mouse-cursor: MouseCursor.default;
+                            // Opened only after the pointer's event is through: else the words would move under it meanwhile,
+                            // and another one than that under the pointer would light up.
+                            property <bool> open;
+                            changed has-hover => { self.open = self.has-hover; }
                             scroll-event(event) => { root.view-step(event.delta-y < 0px ? 1 : -1); accept }
-                        }
-                        view-words := HorizontalLayout {
-                            padding-left: Theme.accessory-inset / 2; padding-right: Theme.accessory-inset / 2; spacing: 0px;
-                            for name[i] in root.views: Rectangle {
-                                visible: view-touch.has-hover || i == root.view-index;
-                                width: self.visible ? view-word.preferred-width + Theme.accessory-inset : 0px;
-                                border-radius: Theme.block-radius;
-                                background: Theme.journal ? transparent : i == root.view-index ? Theme.row-selection : view-word-touch.has-hover ? Theme.hover : transparent;
-                                if Theme.journal: DayKey {
-                                    width: parent.width - 2 * self.x;
-                                    lit: i == root.view-index || view-word-touch.has-hover;
-                                }
-                                view-word := Text {
-                                    height: parent.height;
-                                    text: name; font-family: Theme.hand-font; font-size: Theme.row-size; font-weight: Theme.heading-weight;
-                                    color: Theme.journal ? Theme.keycap-text : i == root.view-index ? Theme.accent : Theme.muted;
-                                    horizontal-alignment: center; vertical-alignment: center;
-                                }
-                                view-word-touch := TouchArea {
-                                    mouse-cursor: MouseCursor.default;
+                            view-words := HorizontalLayout {
+                                height: parent.height; spacing: 0px;
+                                for name[i] in root.views: ViewWord {
+                                    visible: view-touch.open && i != root.view-index;
+                                    name: name;
+                                    width: self.visible ? self.word-width : 0px;
                                     clicked => { root.view-choose(i); }
-                                    scroll-event(event) => { root.view-step(event.delta-y < 0px ? 1 : -1); accept }
+                                }
+                                ViewWord {
+                                    name: root.views[root.view-index]; current: true;
+                                    width: self.word-width;
+                                    clicked => { root.view-step(1); }
                                 }
                             }
                         }
@@ -1296,7 +1269,7 @@ export component Bar inherits Window {
             }
         }
         if root.notepad-open: NotepadEditor {
-            end-space: root.close-space;
+
             heading: root.notepad-editor-heading;
             date: root.notepad-date;
             title <=> root.notepad-title;
@@ -1340,8 +1313,9 @@ export component Bar inherits Window {
             vertical-stretch: 1;
             spacing: 0px;
             day-list := DayScroll {
-                vertical-stretch: root.day-footer-only ? 0 : 1;
-                max-height: root.day-footer-only ? 0px : 100000px;
+                // On the chart page the list gives all the height to the chart below it.
+                vertical-stretch: root.chart-page ? 0 : 1;
+                max-height: root.chart-page ? 0px : 100000px;
                 changed content-y => { root.day-scroll-offset = self.content-y; root.dismiss-preview(); }
                 init => { root.day-scroll-offset = self.content-y; }
                 content-height: root.day-list-height + Theme.gap;
@@ -1370,7 +1344,7 @@ export component Bar inherits Window {
                         // The day's title, written in place.
                         if row.kind == 5 && !row.editing: Text {
                             text: row.label != "" ? row.label : root.day-title-placeholder;
-                            color: row.label != "" ? Theme.strong : Theme.placeholder; font-family: Theme.nebula ? Theme.display-font : Theme.write-font; font-size: Theme.nebula ? Theme.cal-head-title-size : Theme.form-size;
+                            color: row.label != "" ? Theme.strong : Theme.placeholder; font-family: Theme.nebula ? Theme.display-font : Theme.write-font; font-size: Theme.nebula ? Theme.nebula-title-size : Theme.form-size;
                             font-weight: row.label != "" ? Theme.weight-medium : Theme.weight-normal;
                             vertical-alignment: center; overflow: elide; width: parent.width;
                             TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.day-click(row.item, 0); } }
@@ -1544,7 +1518,7 @@ export component Bar inherits Window {
             day-footer := DayScroll {
                 interactive: !root.dragging-dial && (!root.chart-page || self.content-height > self.height);
                 height: root.chart-page ? root.day-page-height
-                    : root.day-pages ? 0px : min(self.content-height, root.day-footer-only ? Theme.dock-height - Theme.line-height - Theme.footer-height : root.preferred-pane-height * Theme.day-footer-share);
+                    : root.day-pages ? 0px : min(self.content-height, root.preferred-pane-height * Theme.day-footer-share);
                 content-height: root.day-footer-height + Theme.day-bottom;
                 focus-y: root.day-focus-y;
                 focus-h: root.day-focus-footer ? root.day-focus-h : 0px;
@@ -1568,11 +1542,12 @@ export component Bar inherits Window {
                         // by its place, the wheel steps it.
                         if row.kind == 7 && root.chart-page && row.dials.length > 0: DayChart {
                             series: row.dials; columns: row.dial-columns; dates: root.chart-dates;
-                            selected: root.chart-selected; back: root.chart-back; editable: root.chart-editable; vertical: root.stacked;
+                            selected: root.chart-selected; back: root.chart-back; vertical: root.stacked;
                             choose(item) => { root.day-click(item, 0); }
                             low: root.chart-low; high: root.chart-high;
                             previous: root.icon-back; next: root.icon-forward;
                             point(back, value, write) => { root.chart-point(back, value, write); }
+                            pick(item, back) => { root.chart-pick(item, back); }
                         }
                         if row.kind == 7 && !root.chart-page: Rectangle {
                             property <int> columns: max(1, row.dial-columns);
@@ -1830,7 +1805,7 @@ export component Bar inherits Window {
     }
     if root.mail-review-open: MailReviewPane {
         x: 0px; y: 0px; width: root.form-space; height: root.pane-height - Theme.footer-height;
-        compact: root.docked; labels: root.mail-review-labels; initial: root.mail-review-fields; tags: root.mail-review-tags;
+        labels: root.mail-review-labels; initial: root.mail-review-fields; tags: root.mail-review-tags;
         subject: root.mail-review-subject; sender: root.mail-review-sender; evidence: root.mail-review-evidence;
         message: root.mail-review-message; error: root.mail-review-error;
         decide(accepted, fields) => { root.mail-review-decide(accepted, fields); }
@@ -1943,8 +1918,7 @@ export component Bar inherits Window {
             scroll-event(event) => { accept }
         }
         ActionPopover {
-            small: root.docked;
-            width: min(root.menu-open && root.app-menu ? (root.mail-inbox ? Theme.popover-width : Theme.app-menu-width) : root.docked ? Theme.menu-small-width : Theme.popover-width, root.form-space - Theme.gap * 2);
+            width: min(root.menu-open && root.app-menu ? (root.mail-inbox ? Theme.popover-width : Theme.app-menu-width) : Theme.popover-width, root.form-space - Theme.gap * 2);
             x: root.menu-open && root.app-menu ? Theme.gap : root.form-space - self.width - Theme.gap;
             height: min(self.preferred-height, Theme.popover-max-height, parent.height - Theme.gap * 2);
             y: clamp(root.pane-height + page-scroll.content-y - Theme.footer-height - self.height - Theme.calendar-gap,
@@ -1995,17 +1969,17 @@ export component Bar inherits Window {
     if root.entry-preview-title != "": preview-card := Rectangle {
         property <length> pad: Theme.preview-padding;
         property <length> anchor-x: clamp(root.preview-target.x, Theme.popover-inset, root.width - Theme.popover-inset);
-        property <length> anchor-y: clamp(root.preview-target.y, Theme.popover-inset, root.stage-height - Theme.popover-inset);
-        property <bool> below: self.anchor-y + Theme.preview-tail + self.height <= root.stage-height - Theme.popover-inset;
+        property <length> anchor-y: clamp(root.preview-target.y, Theme.popover-inset, root.height - Theme.popover-inset);
+        property <bool> below: self.anchor-y + Theme.preview-tail + self.height <= root.height - Theme.popover-inset;
         // An entry of the calendar also says when it is and, small at the lower right, how far from today.
         property <string> when: root.preview-ready ? root.preview-target.when : "";
         property <string> distance: root.preview-ready ? root.preview-target.distance : "";
         width: min(root.width - Theme.popover-inset * 2, Theme.popover-width,
             max(title-measure.preferred-width, body-measure.preferred-width, when-measure.preferred-width) + self.pad * 2 + Theme.gap);
-        height: min(Theme.entry-preview-max-height, root.stage-height - Theme.popover-inset * 2, scroll.content-height + self.pad * 2);
+        height: min(Theme.entry-preview-max-height, root.height - Theme.popover-inset * 2, scroll.content-height + self.pad * 2);
         x: clamp(self.anchor-x - self.pad * 2, Theme.popover-inset, root.width - self.width - Theme.popover-inset);
         y: clamp(self.below ? self.anchor-y + Theme.preview-tail : self.anchor-y - Theme.preview-tail - self.height,
-            Theme.popover-inset, root.stage-height - self.height - Theme.popover-inset);
+            Theme.popover-inset, root.height - self.height - Theme.popover-inset);
         background: Theme.popover-background;
         border-width: Theme.popover-border-width; border-color: Theme.popover-border; border-radius: Theme.popover-radius;
         drop-shadow-blur: Theme.popover-shadow-blur; drop-shadow-color: Theme.popover-shadow;
@@ -2062,26 +2036,26 @@ export component Bar inherits Window {
                 border-radius: self.width; background: Theme.popup-muted; }
         }
     }
-    board-page := BoardView {visible: BoardUi.opened; vertical: root.stacked; end-space: root.close-space;}
+    board-page := BoardView {visible: BoardUi.opened; vertical: root.stacked;}
     // Made only while it is open (the window stays small in the background).
     if AnalysisUi.opened: AnalysisView {
-        x: 0px; y: 0px; width: root.width; height: root.stage-height; end-space: root.close-space;
-        border-radius: root.glass || root.dwm-frame || root.apart ? 0px : Theme.radius; clip: true;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        border-radius: root.glass || root.dwm-frame ? 0px : Theme.radius; clip: true;
         background: root.glass ? Theme.glass-background.with-alpha(Theme.surface-alpha) : Theme.background;
     }
     if TagEditorUi.open: TagEditor {
-        x: 0px; y: 0px; width: root.width; height: root.stage-height;
+        x: 0px; y: 0px; width: root.width; height: root.height;
         // Where the actions' card stands: over the footer, at the right of the form (on the board: of the window).
         anchor-right: BoardUi.opened ? root.width : root.form-space;
-        anchor-bottom: BoardUi.opened ? root.stage-height - Theme.footer-height : root.pane-height + page-scroll.content-y - Theme.footer-height;
+        anchor-bottom: BoardUi.opened ? root.height - Theme.footer-height : root.pane-height + page-scroll.content-y - Theme.footer-height;
     }
     // With acrylic, DWM draws the outline around the backdrop and client together.
-    if !root.glass && !root.dwm-frame && !root.docked && !root.apart: Rectangle {
+    if !root.glass && !root.dwm-frame: Rectangle {
         border-radius: Theme.radius;
         border-color: Theme.background;
         border-width: Theme.frame-inset + Theme.frame-stroke;
     }
-    if !root.glass && !root.dwm-frame && !root.docked && !root.apart: Rectangle {
+    if !root.glass && !root.dwm-frame: Rectangle {
         x: Theme.frame-inset;
         y: Theme.frame-inset;
         width: parent.width - 2 * Theme.frame-inset;
@@ -2090,10 +2064,5 @@ export component Bar inherits Window {
         border-color: Theme.border;
         border-width: Theme.frame-stroke;
     }
-    }
-    if root.apart: CaptionButton {
-        x: root.width - self.width; y: 0px; height: Theme.line-height;
-        action: CaptionAction.close; label: root.close-label;
-        activated => { root.hide-window(); }
     }
 }

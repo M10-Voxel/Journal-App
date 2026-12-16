@@ -4,7 +4,6 @@
 mod actions;
 mod analysis;
 mod analysis_ui;
-mod apart;
 mod period_settings;
 mod features;
 mod autostart;
@@ -19,8 +18,6 @@ mod drive_settings;
 mod form;
 mod icons;
 mod journal_icons;
-mod system;
-mod infobar;
 mod board;
 mod board_ink;
 mod board_ui;
@@ -101,12 +98,6 @@ struct App {
     notepad_media: NotepadMedia,
     notepad_list_query: slint::SharedString,
     bar: Bar,
-    /// Docked: the notepad's, the board's or the analysis' own window while one is open (apart.rs).
-    apart: Option<Bar>,
-    /// Where the pages (notepad, board, analysis) are drawn: the window apart while it is open, else the terminal.
-    page: Bar,
-    /// Where the tag editor shows: the board's window while the board is open, else the terminal.
-    tag_window: Bar,
     settings: Option<SettingsWindow>,
     settings_navigation: settings::Navigation,
     /// The sync page while the settings are open (the sign-in being typed, a question waiting for its second Enter).
@@ -125,8 +116,6 @@ struct App {
     bindings: shortcuts::Bindings,
     hotkeys: Option<GlobalHotKeyManager>,
     active_hotkey: Option<HotKey>,
-    /// The info bar's own global shortcut, registered while the bar is switched on.
-    infobar_hotkey: Option<HotKey>,
     /// What the day view's lines stand for (by the index the window gets), and the planning month's days.
     day_items: Vec<day_view::Item>,
     side_cells: Vec<chrono::NaiveDate>,
@@ -179,7 +168,7 @@ fn choose_notepad_image() {
             let slot = slot.borrow();
             let app = slot.as_ref()?;
             let draft = app.state.notepad().filter(|draft| !draft.loading_image)?;
-            Some((app.page.clone_strong(), draft.card.id, app.state.language))
+            Some((app.bar.clone_strong(), draft.card.id, app.state.language))
         });
         let Some((bar, note_id, language)) = selected else { return; };
         let labels = texts::notepad_texts(language);
@@ -524,15 +513,6 @@ impl App {
             Err(_) => return labels.reserved.into(),
         }
 
-        if id == "infobar-toggle" {
-            if self.state.preferences.info_bar.enabled {
-                if let Err(error) = self.register_info_bar(&next) { return error; }
-            }
-            if let Err(error) = next.save() { return format!("{} {error}", labels.persist_error); }
-            self.bindings = next;
-            if let Some(window) = &self.settings { self.draw_settings_rows(window); }
-            return String::new();
-        }
         let new_hotkey = next.system_hotkey();
         let replacing = id == "window-toggle" && self.active_hotkey != Some(new_hotkey);
         if replacing {
@@ -562,7 +542,6 @@ impl App {
 
     /// A switch of F1 → Funktionen (`feature:notebook`, `feature:week`, `feature:week:note` …).
     fn change_feature(&mut self, id: &str, on: bool) -> String {
-        if id.starts_with("infobar:") { return self.change_info_bar(id, on); }
         let mut next = self.state.preferences;
         if !settings::change_feature(&mut next.features, id, on) { return String::new(); }
         next.features_set = true;
@@ -577,40 +556,6 @@ impl App {
         self.draw();
         if let Some(window) = &self.settings { self.draw_settings_rows(window); }
         String::new()
-    }
-
-    /// A switch of F1 → Info-Leiste: kept, then the shortcut and the edge follow it.
-    fn change_info_bar(&mut self, id: &str, on: bool) -> String {
-        let mut next = self.state.preferences;
-        if !infobar::change(&mut next.info_bar, id, on) { return String::new(); }
-        if let Some(path) = &self.preferences_path {
-            if let Err(error) = settings::write_json(path, &next) {
-                return format!("{} {error}", texts::settings::tr(texts::settings::WRITE_ERROR, self.state.language));
-            }
-        }
-        self.state.preferences = next;
-        let bindings = self.bindings.clone();
-        let registered = if next.info_bar.enabled { self.register_info_bar(&bindings) } else { self.unregister_info_bar(); Ok(()) };
-        self.apply_dock();
-        infobar::update(next.info_bar, self.state.language);
-        if let Some(window) = &self.settings { self.draw_settings_rows(window); }
-        registered.err().unwrap_or_default()
-    }
-
-    /// Registers the info bar's shortcut of `bindings` (giving up the one before). The error, said in F1.
-    fn register_info_bar(&mut self, bindings: &shortcuts::Bindings) -> Result<(), String> {
-        let Some(key) = bindings.global("infobar-toggle") else { return Ok(()) };
-        if self.infobar_hotkey == Some(key) { return Ok(()); }
-        if self.hotkeys.is_none() { self.hotkeys = GlobalHotKeyManager::new().ok(); }
-        let labels = texts::shortcut_labels(self.state.language);
-        let Some(manager) = &self.hotkeys else { return Err(labels.system_error.into()) };
-        if manager.register(key).is_err() { return Err(labels.system_error.into()); }
-        if let Some(previous) = self.infobar_hotkey.replace(key) { let _ = manager.unregister(previous); }
-        Ok(())
-    }
-
-    fn unregister_info_bar(&mut self) {
-        if let (Some(manager), Some(previous)) = (&self.hotkeys, self.infobar_hotkey.take()) { let _ = manager.unregister(previous); }
     }
 
     /// Hidden for a while: the drawn icons, lane titles, dials and pictures are let go (they are drawn again when the
@@ -631,27 +576,23 @@ impl App {
         }
     }
 
-    /// The terminal docked at the top edge or not (F1 → Terminal-Stil): its look (F1 → Aussehen, only as a window), its
-    /// stretch of the edge, and whether the edge is watched at all (for it or for "Jetzt").
-    fn apply_dock(&self) {
+    /// The window's look (F1 → Aussehen): its colours, the colour scheme of the native controls and the calendar's head,
+    /// which is only as high as its tickets need.
+    fn apply_look(&mut self) {
         let prefs = &self.state.preferences;
-        let docked = prefs.style == settings::TerminalStyle::Docked;
-        DOCKED.with(|cell| cell.set(docked));
-        self.bar.set_docked(docked);
         let theme = self.bar.global::<Theme>();
         let [r, g, b] = prefs.nebula_color.unwrap_or(settings::NEBULA_DEFAULT_COLOR);
         theme.set_nebula_primary(slint::Color::from_rgb_u8(r, g, b));
         theme.set_nebula_custom_color([r, g, b] != settings::NEBULA_DEFAULT_COLOR);
-        let look = prefs.effective_look();
+        let look = prefs.look;
         theme.set_look(look as i32);
+        theme.set_tickets(prefs.tickets);
+        self.state.metrics.head_h = theme.get_cal_head_height();
         self.bar.global::<Palette>().set_color_scheme(if look == settings::Look::Journal {
             slint::language::ColorScheme::Light
         } else {
             slint::language::ColorScheme::Dark
         });
-        if docked || prefs.info_bar.enabled { infobar::measure(prefs.info_bar, self.state.language); }
-        infobar::edge::set_panel(infobar::Panel::Terminal, prefs.dock_slot, if docked { self.bar.get_content_width() } else { 0.0 });
-        infobar::edge::watch(prefs.info_bar.mouse_edge && (docked || prefs.info_bar.enabled));
     }
 
     /// Text typed into a row's field in F1: an option of the terminal's own (`Field::Text`), else the sync page's.
@@ -688,31 +629,14 @@ impl App {
         }
         self.state.preferences = next;
         if key == PreferenceKey::DayPages {
-            self.state.dock_part = form::DockPart::Entries;
             if self.state.pane.edit.is_none() && self.state.pane.side.is_none() { self.state.pane.reset(); }
             self.state.values_page = false;
         }
         self.state.language = next.effective_language(self.journal_language);
-        // A panel of the info bar moved: it (and the stretch of the edge that opens it) goes to its new place.
-        if key == PreferenceKey::InfoNowSlot { infobar::update(next.info_bar, self.state.language); }
-        // Docked or not, and where: the window takes its place (when open) and the edge knows it.
-        if matches!(key, PreferenceKey::TerminalStyle | PreferenceKey::DockSlot) {
-            self.apply_dock();
-            if !docked() { self.leave_apart(); }
-            if self.bar.window().is_visible() {
-                let bar = self.bar.clone_strong();
-                slint::Timer::single_shot(Duration::ZERO, move || {
-                    let centered = with_app_value(|app| app.state.preferences.center_window);
-                    place_and_focus(&bar, centered, 5);
-                    #[cfg(windows)]
-                    round_window(&bar);
-                });
-            }
-        }
         // Another look or Nebula's colour: the window's colours at once; glass only for Raycast's (the journal paper is
         // opaque).
-        if matches!(key, PreferenceKey::Look | PreferenceKey::NebulaColor) {
-            self.apply_dock();
+        if matches!(key, PreferenceKey::Look | PreferenceKey::NebulaColor | PreferenceKey::Tickets) {
+            self.apply_look();
             #[cfg(windows)]
             if key == PreferenceKey::Look && self.bar.window().is_visible() { configure_launcher_frame(&self.bar); }
             // The board's pins take the look's colours.
@@ -1020,7 +944,6 @@ impl App {
         let lang = usize::from(self.state.language == texts::Language::En);
         self.bar.set_searching(view.searching);
         self.bar.set_search_empty(texts::form_texts(self.state.language).no_hits.into());
-        self.bar.set_commands_label(texts::search::COMMANDS[lang].into());
         self.bar.set_clear_label(texts::search::CLEAR[lang].into());
         let theme = self.bar.global::<Theme>();
         let mut top = 0.;
@@ -1062,9 +985,7 @@ impl App {
         let first = match context { form::Context::NotesList | form::Context::NotesRead | form::Context::NotesEdit => at.section_note, _ => at.section_entry };
         let mut previous = usize::MAX;
         // Where each line is in the list (a section's line and heading come before its first): the list follows the keys.
-        // The docked terminal's card is smaller (as `ActionPopover.small`).
-        let (row_h, section_h) = if docked() { (theme.get_menu_small_row_height(), theme.get_menu_small_section_height()) } else { (theme.get_side_row_height(), theme.get_section_height()) };
-        let (row_h, spacing, heading) = (row_h, theme.get_choice_spacing(), theme.get_border_width() + section_h);
+        let (row_h, spacing, heading) = (theme.get_side_row_height(), theme.get_choice_spacing(), theme.get_border_width() + theme.get_section_height());
         let mut y = 0.0;
         let rows: Vec<MenuRow> = menu.items.iter().enumerate().map(|(i, item)| {
             let section = if item.section != previous { match item.section { 0 => first, 2 => texts::tags::delete_entry(self.state.language), _ => at.section_general } } else { "" };
@@ -1186,31 +1107,28 @@ impl App {
     }
 
     fn draw_notepad(&mut self) {
-        // Docked, the notepad has a window of its own.
-        if self.state.notepad_apart() { self.open_apart(); }
         let labels = texts::notepad_texts(self.state.language);
-        self.page.set_notepad_heading(labels.heading.into());
+        self.bar.set_notepad_heading(labels.heading.into());
         let Some(draft) = self.state.notepad() else {
-            if self.page.get_notepad_open() {
-                self.page.set_notepad_open(false);
-                self.page.set_notepad_title("".into());
-                self.page.set_notepad_body("".into());
-                self.page.set_notepad_query("".into());
+            if self.bar.get_notepad_open() {
+                self.bar.set_notepad_open(false);
+                self.bar.set_notepad_title("".into());
+                self.bar.set_notepad_body("".into());
+                self.bar.set_notepad_query("".into());
                 self.notepad_list_query = Default::default();
-                self.page.set_notepad_choices(Default::default());
-                self.page.set_notepad_markdown(Default::default());
+                self.bar.set_notepad_choices(Default::default());
+                self.bar.set_notepad_markdown(Default::default());
                 self.reset_notepad_media(None);
             }
-            self.release_apart();
             return;
         };
-        let previous_panel = self.page.get_notepad_panel();
-        if self.page.get_notepad_open() && previous_panel != draft.panel {
-            if previous_panel == 1 { self.notepad_list_query = self.page.get_notepad_query(); }
-            self.page.set_notepad_query(if draft.panel == 1 { self.notepad_list_query.clone() } else { Default::default() });
+        let previous_panel = self.bar.get_notepad_panel();
+        if self.bar.get_notepad_open() && previous_panel != draft.panel {
+            if previous_panel == 1 { self.notepad_list_query = self.bar.get_notepad_query(); }
+            self.bar.set_notepad_query(if draft.panel == 1 { self.notepad_list_query.clone() } else { Default::default() });
         }
-        let theme = self.page.global::<Theme>();
-        let icon = |name| icon_image(name, theme.get_label_icon_size(), self.page.window().scale_factor());
+        let theme = self.bar.global::<Theme>();
+        let icon = |name| icon_image(name, theme.get_label_icon_size(), self.bar.window().scale_factor());
         let card_id = draft.card.id;
         let stored = draft.card.original.as_ref();
         let heading = match draft.panel {
@@ -1220,7 +1138,7 @@ impl App {
             4 => labels.choose_folder,
             _ => labels.heading,
         };
-        self.page.set_notepad_editor_heading(heading.into());
+        self.bar.set_notepad_editor_heading(heading.into());
         let displayed_day = stored.and_then(|card| chrono::NaiveDate::parse_from_str(notebook::text(card, "created"), "%Y-%m-%d").ok()).unwrap_or(draft.date);
         // A new note goes to the notebook only (no longer onto the day's board): just its day.
         let date = day_view::long_date(displayed_day, self.state.language);
@@ -1229,26 +1147,26 @@ impl App {
             Some(tag) if !draft.editing => format!("{date} · {tag}"),
             _ => date,
         };
-        self.page.set_notepad_date(date.into());
-        if self.page.get_notepad_title().as_str() != draft.title() { self.page.set_notepad_title(draft.title().into()); }
-        if self.page.get_notepad_body().as_str() != draft.body() { self.page.set_notepad_body(draft.body().into()); }
-        self.page.set_notepad_editing(draft.editing);
-        self.page.set_notepad_can_save(draft.can_save());
-        self.page.set_notepad_title_label(labels.note_title.into());
-        self.page.set_notepad_body_label(labels.note_body.into());
-        self.page.set_notepad_labels(NotepadLabels {
+        self.bar.set_notepad_date(date.into());
+        if self.bar.get_notepad_title().as_str() != draft.title() { self.bar.set_notepad_title(draft.title().into()); }
+        if self.bar.get_notepad_body().as_str() != draft.body() { self.bar.set_notepad_body(draft.body().into()); }
+        self.bar.set_notepad_editing(draft.editing);
+        self.bar.set_notepad_can_save(draft.can_save());
+        self.bar.set_notepad_title_label(labels.note_title.into());
+        self.bar.set_notepad_body_label(labels.note_body.into());
+        self.bar.set_notepad_labels(NotepadLabels {
             new_note: labels.new_note.into(), edit_note: labels.edit_note.into(), save_note: labels.save_note.into(),
             back: labels.back.into(), exit: labels.exit.into(), add_link: labels.add_link.into(), untitled: labels.untitled.into(),
         });
-        self.page.set_notepad_image_label(labels.image.into());
-        self.page.set_notepad_image_icon(icon("image-plus"));
-        self.page.set_notepad_link_icon(icon("link"));
-        self.page.set_notepad_check_icon(icon("check"));
-        self.page.set_notepad_copy_icon(icon("copy"));
-        self.page.set_notepad_copy_label(labels.copy_code.into());
-        self.page.set_notepad_all_notes(labels.all_notes.into());
-        self.page.set_notepad_day_notes(labels.day_notes.into());
-        self.page.set_notepad_on_day(draft.notes_on_day);
+        self.bar.set_notepad_image_label(labels.image.into());
+        self.bar.set_notepad_image_icon(icon("image-plus"));
+        self.bar.set_notepad_link_icon(icon("link"));
+        self.bar.set_notepad_check_icon(icon("check"));
+        self.bar.set_notepad_copy_icon(icon("copy"));
+        self.bar.set_notepad_copy_label(labels.copy_code.into());
+        self.bar.set_notepad_all_notes(labels.all_notes.into());
+        self.bar.set_notepad_day_notes(labels.day_notes.into());
+        self.bar.set_notepad_on_day(draft.notes_on_day);
         let mut tools = Vec::new();
         if draft.editing {
             tools.push(NotepadTool {
@@ -1264,7 +1182,7 @@ impl App {
                 label: (if draft.preview { labels.source } else { labels.preview }).into(), active: draft.preview,
             });
         }
-        self.page.set_notepad_tools(std::rc::Rc::new(slint::VecModel::from(tools)).into());
+        self.bar.set_notepad_tools(std::rc::Rc::new(slint::VecModel::from(tools)).into());
         let (placeholder, empty) = match draft.panel {
             1 => (labels.filter_notes, labels.browse_empty),
             2 => (labels.choose_tag, ""),
@@ -1272,24 +1190,24 @@ impl App {
             4 => (labels.choose_folder, ""),
             _ => ("", ""),
         };
-        self.page.set_notepad_panel_placeholder(placeholder.into());
-        self.page.set_notepad_panel_empty(empty.into());
-        self.page.set_notepad_panel(draft.panel);
-        self.page.set_notepad_preview(draft.preview);
+        self.bar.set_notepad_panel_placeholder(placeholder.into());
+        self.bar.set_notepad_panel_empty(empty.into());
+        self.bar.set_notepad_panel(draft.panel);
+        self.bar.set_notepad_preview(draft.preview);
         let markdown: Vec<_> = if draft.preview {
             // On the light journal paper the coloured words are darkened, as on a board's paper card.
-            markdown_rows(draft.body(), self.page.global::<Theme>().get_look() == settings::Look::Journal as i32)
+            markdown_rows(draft.body(), self.bar.global::<Theme>().get_look() == settings::Look::Journal as i32)
         } else { Vec::new() };
-        self.page.set_notepad_markdown(std::rc::Rc::new(slint::VecModel::from(markdown)).into());
+        self.bar.set_notepad_markdown(std::rc::Rc::new(slint::VecModel::from(markdown)).into());
         self.refresh_notepad_media(Some(card_id));
-        self.page.set_notepad_open(true);
+        self.bar.set_notepad_open(true);
     }
 
     fn reset_notepad_media(&mut self, draft: Option<uuid::Uuid>) {
         self.notepad_media.draft = draft;
         self.notepad_media.thumbnails.clear();
         self.notepad_media.items.clear();
-        self.page.set_notepad_images(Default::default());
+        self.bar.set_notepad_images(Default::default());
         self.close_notepad_viewer();
     }
 
@@ -1307,7 +1225,7 @@ impl App {
         }).collect();
         self.publish_notepad_media();
         if jobs.is_empty() { return; }
-        let size = (self.page.global::<Theme>().get_notepad_thumb_height() * self.page.window().scale_factor() * 3.0).ceil() as u32;
+        let size = (self.bar.global::<Theme>().get_notepad_thumb_height() * self.bar.window().scale_factor() * 3.0).ceil() as u32;
         std::thread::spawn(move || {
             for (key, source) in jobs {
                 let pixels = note_images::decode(&source, size);
@@ -1327,14 +1245,14 @@ impl App {
             let thumbnail = self.notepad_media.thumbnails.get(&key)?.clone()?;
             Some(NotepadImage { key: key.into(), title: item.title.clone().into(), thumbnail })
         }).collect::<Vec<_>>();
-        self.page.set_notepad_images(std::rc::Rc::new(slint::VecModel::from(items)).into());
+        self.bar.set_notepad_images(std::rc::Rc::new(slint::VecModel::from(items)).into());
         self.draw_notepad_choices();
     }
 
     fn close_notepad_viewer(&mut self) {
         self.notepad_media.viewer_token = self.notepad_media.viewer_token.wrapping_add(1);
-        self.page.set_notepad_viewer_open(false);
-        self.page.set_notepad_viewed_image(slint::Image::default());
+        self.bar.set_notepad_viewer_open(false);
+        self.bar.set_notepad_viewed_image(slint::Image::default());
     }
 
     fn show_notepad_target(&mut self, target: notebook::Target) {
@@ -1344,21 +1262,21 @@ impl App {
         };
         let labels = texts::notepad_texts(self.state.language);
         self.close_notepad_viewer();
-        self.page.set_notepad_viewed_title(title.into());
-        self.page.set_notepad_viewer_message(labels.image_loading_preview.into());
-        self.page.set_notepad_viewer_open(true);
+        self.bar.set_notepad_viewed_title(title.into());
+        self.bar.set_notepad_viewer_message(labels.image_loading_preview.into());
+        self.bar.set_notepad_viewer_open(true);
         let token = self.notepad_media.viewer_token;
-        let window = self.page.window().size();
+        let window = self.bar.window().size();
         let size = window.width.max(window.height).clamp(640, 1800);
         std::thread::spawn(move || {
             let result = note_images::decode(&source, size);
             let _ = slint::invoke_from_event_loop(move || with_app(|app| {
                 if app.notepad_media.viewer_token != token { return; }
                 if let Some(image) = result {
-                    app.page.set_notepad_viewed_image(note_images::to_slint(&image));
-                    app.page.set_notepad_viewer_message("".into());
+                    app.bar.set_notepad_viewed_image(note_images::to_slint(&image));
+                    app.bar.set_notepad_viewer_message("".into());
                 } else {
-                    app.page.set_notepad_viewer_message(labels.image_unavailable.into());
+                    app.bar.set_notepad_viewer_message(labels.image_unavailable.into());
                 }
             }));
         });
@@ -1366,9 +1284,9 @@ impl App {
 
     fn draw_notepad_choices(&mut self) {
         // An action of the list set its input (cleared, or a folder's name to change).
-        if let Some(query) = self.state.take_notes_query() { self.page.set_notepad_query(query.into()); }
-        let (size, scale) = (self.page.global::<Theme>().get_label_icon_size(), self.page.window().scale_factor());
-        let rows: Vec<_> = self.state.notepad_choices(&self.page.get_notepad_query()).into_iter().map(|row| {
+        if let Some(query) = self.state.take_notes_query() { self.bar.set_notepad_query(query.into()); }
+        let (size, scale) = (self.bar.global::<Theme>().get_label_icon_size(), self.bar.window().scale_factor());
+        let rows: Vec<_> = self.state.notepad_choices(&self.bar.get_notepad_query()).into_iter().map(|row| {
             let thumbnail = self.notepad_media.thumbnails.get(&row.key).and_then(Option::as_ref);
             NotepadChoiceRow {
                 key: row.key.into(), title: row.title.into(), detail: row.detail.into(), has_color: row.color.is_some(),
@@ -1379,25 +1297,25 @@ impl App {
             }
         }).collect();
         // Where the chosen line is (as the list lays its lines out), so the list scrolls to it.
-        let theme = self.page.global::<Theme>();
+        let theme = self.bar.global::<Theme>();
         let (line, thumb) = (theme.get_choice_height(), theme.get_notepad_thumb_height());
         let mut top = 0.0;
         for row in &rows {
             let head = if row.group.is_empty() { 0.0 } else { line };
             let height = head + if row.has_image { thumb } else { line };
             if row.selected {
-                self.page.set_notepad_cursor_top(top);
-                self.page.set_notepad_cursor_height(height);
-                self.page.set_notepad_cursor_request(self.page.get_notepad_cursor_request().wrapping_add(1));
+                self.bar.set_notepad_cursor_top(top);
+                self.bar.set_notepad_cursor_height(height);
+                self.bar.set_notepad_cursor_request(self.bar.get_notepad_cursor_request().wrapping_add(1));
                 break;
             }
             top += height;
         }
-        self.page.set_notepad_choices(std::rc::Rc::new(slint::VecModel::from(rows)).into());
-        self.page.set_notepad_list_mode(self.state.notes_list_mode());
+        self.bar.set_notepad_choices(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+        self.bar.set_notepad_list_mode(self.state.notes_list_mode());
         if let Some((placeholder, empty)) = self.state.notes_list_hint() {
-            self.page.set_notepad_panel_placeholder(placeholder.into());
-            self.page.set_notepad_panel_empty(empty.into());
+            self.bar.set_notepad_panel_placeholder(placeholder.into());
+            self.bar.set_notepad_panel_empty(empty.into());
         }
     }
 
@@ -1413,7 +1331,7 @@ impl App {
         if let Some((x, y, h)) = drawn.now { self.bar.set_cal_now_x(x); self.bar.set_cal_now_y(y); self.bar.set_cal_now_h(h); }
         self.bar.set_cal_has_caret(drawn.caret.is_some());
         if let Some((x, y, w, h)) = drawn.caret { self.bar.set_cal_caret_x(x); self.bar.set_cal_caret_y(y); self.bar.set_cal_caret_w(w); self.bar.set_cal_caret_h(h); }
-        let tickets = if theme.get_nebula() && self.state.preferences.nebula_tickets { self.state.nebula_tickets() } else { Vec::new() };
+        let tickets = if self.state.preferences.tickets { self.state.tickets() } else { Vec::new() };
         self.bar.set_cal_tickets(slint::ModelRc::from(tickets.as_slice()));
         self.bar.set_cal_ticks(drawn.ticks);
         self.bar.set_cal_bands(drawn.bands);
@@ -1446,7 +1364,8 @@ impl App {
         // Where the chosen line is (the list keeps it in view).
         let paired = day.rows.iter().any(|r| r.kind == day_view::RowKind::Activity);
         let values_shown = day.rows.iter().any(|r| r.kind == day_view::RowKind::Dials);
-        let views = self.state.views();
+        let mut views = self.state.views();
+        if !self.state.view_switch() { views.0 = vec![views.1]; }
         self.bar.set_views(strings(views.0.iter().map(|view| texts::settings::tr(texts::settings::view_name(*view), self.state.language).to_string())));
         self.bar.set_view_index(views.0.iter().position(|view| *view == views.1).map_or(0, |at| at as i32));
         self.bar.set_view_switch_label(dt.view_switch.into());
@@ -1461,7 +1380,6 @@ impl App {
         let track = rgba(theme.get_dial_track());
         let mut entries = Vec::new();
         let mut footer_rows = Vec::new();
-        // Docked, `/Bewertung` and `/Aktivitäten` show only those: their part (the bottom one) takes the whole height.
         let page = self.state.day_page();
         let chart = page == day::Page::Chart;
         let vertical = self.bar.get_stacked();
@@ -1471,7 +1389,6 @@ impl App {
         self.bar.set_turn_label(if chart { dt.entries } else { dt.chart_page }.into());
         self.bar.set_chart_empty(dt.chart_empty.into());
         self.bar.set_chart_back(back.map_or(-1, |n| n as i32));
-        self.bar.set_chart_editable(day::EDIT_BACK as i32);
         if chart {
             let (low, high) = day.chart_range();
             self.bar.set_chart_low(low as i32);
@@ -1481,9 +1398,6 @@ impl App {
             let selected = day.rows.iter().flat_map(|row| &row.dials).position(|d| d.selected);
             self.bar.set_chart_selected(selected.map_or(-1, |n| n as i32));
         }
-        let lifted = chart || (docked() && page == day::Page::Combined && self.state.dock_part != form::DockPart::Entries);
-        self.bar.set_day_footer_only(lifted);
-
         use day_view::RowKind as K;
         // Reserve room for three activities before sizing the graph. Longer lists scroll.
         let page_height = self.bar.get_day_page_height();
@@ -1668,8 +1582,7 @@ impl App {
             Some(form::Pane::Day) => self.bar.invoke_focus_day(),
             Some(form::Pane::Menu) => self.bar.invoke_focus_menu(),
             Some(form::Pane::Notes) => {
-                self.page.invoke_focus_notepad();
-                if let Some(apart) = &self.apart { apart.window().with_winit_window(|window| window.focus_window()); }
+                self.bar.invoke_focus_notepad();
             }
             Some(form::Pane::Calendar) => self.bar.invoke_focus_calendar(),
             // The inputs of the day view and the popover's pickers focus themselves when they appear.
@@ -1804,19 +1717,17 @@ fn present(bar: &Bar) {
             app.effect(effect);
             return;
         }
-        if let Some(apart) = &app.apart { let _ = apart.show(); }
-        if app.board.is_some(){app.tick_board();app.draw_board();board_ui::focus_board(&app.page);}
+        if app.board.is_some(){app.tick_board();app.draw_board();board_ui::focus_board(&app.bar);}
         else if app.analysis.open {
             // Back where it was, with what changed meanwhile.
             app.state.refresh();
             app.draw_analysis();
-            let ui = app.page.global::<AnalysisUi>();
+            let ui = app.bar.global::<AnalysisUi>();
             ui.set_focus_request(ui.get_focus_request().wrapping_add(1));
         }
         else{let effect = app.state.resumed();app.effect(effect);}
     }));
     release_opening_modifiers(bar.window());
-    if docked() { bar.window().set_position(slint::PhysicalPosition::new(-32000, -32000)); }
     if let Err(e) = bar.show() { eprintln!("J-TerminaL: Fenster: {e}"); return; }
     let centered = APP.with(|slot| slot.borrow().as_ref().is_some_and(|app| app.state.preferences.center_window));
     place_and_focus(bar, centered, 50);
@@ -1839,27 +1750,6 @@ fn screen_for_monitor(monitor: slint::winit_030::winit::monitor::MonitorHandle) 
     placement::Screen { left: position.x, top: position.y, width: size.width as i32, height: size.height as i32, scale: monitor.scale_factor() }
 }
 
-thread_local! {
-    /// The terminal is docked at the top edge (F1 → Terminal-Stil); kept here for the window's own placing.
-    static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn docked() -> bool { DOCKED.with(|docked| docked.get()) }
-
-/// The left of the docked terminal `width` wide on `screen`: at its place on the edge, beside "Jetzt" when they share it.
-fn dock_left(screen: placement::Screen, width: i32) -> i32 {
-    infobar::edge::left_of(infobar::Panel::Terminal, screen).unwrap_or_else(|| placement::centered_left(screen, width))
-}
-
-thread_local! {
-    /// The docked terminal is coming out of the edge (nothing else moves or shapes it meanwhile), where it stands while
-    /// it waits to be drawn, and the clock of its coming.
-    static DOCK_COMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DOCK_TARGET: std::cell::Cell<Option<(i32, i32, i32)>> = const { std::cell::Cell::new(None) };
-    static DOCK_PENDING: std::cell::Cell<Option<(i32, Duration)>> = const { std::cell::Cell::new(None) };
-    static DOCK_REVEAL: slint::Timer = slint::Timer::default();
-}
-
 /// A native window's handle (0 without one).
 pub fn hwnd_of(native: &slint::winit_030::winit::window::Window) -> isize {
     #[cfg(windows)]
@@ -1871,115 +1761,14 @@ pub fn hwnd_of(native: &slint::winit_030::winit::window::Window) -> isize {
     0
 }
 
-/// Only the top `visible` pixels of a window `width` wide are shown (its bottom corners rounded by `diameter`).
-pub fn show_top(hwnd: isize, width: i32, visible: i32, diameter: i32) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
-        if hwnd == 0 { return; }
-        let visible = visible.max(1);
-        let rounded = CreateRoundRectRgn(0, 0, width + 1, visible + 1, diameter, diameter);
-        if rounded.is_null() { return; }
-        let top = CreateRectRgn(0, 0, width, (visible - diameter / 2).max(0));
-        if !top.is_null() { CombineRgn(rounded, rounded, top, RGN_OR); DeleteObject(top); }
-        // Windows owns the region once it is set.
-        if SetWindowRgn(hwnd as _, rounded, 1) == 0 { DeleteObject(rounded); }
-    }
-    let _ = (hwnd, width, visible, diameter);
-}
-
-/// The whole window shown again (Windows rounds it).
-pub fn show_all(hwnd: isize) {
-    #[cfg(windows)]
-    if hwnd != 0 { unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1) }; }
-    let _ = hwnd;
-}
-
-/// A window docked at the top edge comes out of it. It stands in its place all the time, so all it draws is on the
-/// screen and stays (Windows draws a moving window's newly seen parts only late, as empty glass); only its visible part
-/// grows from the top, and `step` moves its content down with it (`eased` from 0 to 1), so each frame is drawn whole.
-/// `overhang`: its top above the screen. The steps come every few milliseconds (with the fine timer of Windows
-/// meanwhile); `done` comes once it is all out.
-pub fn reveal(timer: &slint::Timer, native: &slint::winit_030::winit::window::Window, overhang: i32, duration: Duration,
-    step: impl Fn(f32) + 'static, done: impl Fn() + 'static) {
-    let (hwnd, size) = (hwnd_of(native), native.outer_size());
-    let (width, height) = (size.width as i32, size.height as i32);
-    #[cfg(windows)]
-    unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
-    let started = std::time::Instant::now();
-    let finished = std::cell::Cell::new(false);
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(4), move || {
-        if finished.get() { return; }
-        let progress = if duration.is_zero() { 1.0 } else { (started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0) };
-        // Ease out: quick at first, settling softly.
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        step(eased);
-        if progress >= 1.0 {
-            finished.set(true);
-            show_all(hwnd);
-            #[cfg(windows)]
-            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
-            done();
-        } else {
-            show_top(hwnd, width, overhang + ((height - overhang) as f32 * eased).round() as i32, overhang * 2);
-        }
-    });
-}
-
-/// The docked terminal was drawn (or waited long enough): it comes out now.
-fn start_dock_glide() {
-    let Some((overhang, duration)) = DOCK_PENDING.with(|pending| pending.take()) else { return };
-    with_bar(|bar| {
-        let total = bar.get_content_height();
-        bar.window().with_winit_window(|native| DOCK_REVEAL.with(|timer| reveal(timer, native, overhang, duration,
-            move |eased| with_bar(|bar| bar.set_slide(total * (1.0 - eased))),
-            || {
-                DOCK_REVEAL.with(|timer| timer.stop());
-                DOCK_COMING.with(|coming| coming.set(false));
-            })));
-    });
-}
-
-/// Docked: the terminal takes its place at the top edge with nothing of it seen yet and its content above (it is drawn
-/// there first), and comes out once drawn (see the window's events), or after a while at the latest.
-fn begin_dock_reveal(bar: &Bar) {
-    let Some((x, y, overhang)) = DOCK_TARGET.with(|target| target.take()) else { return };
-    let duration = Duration::from_millis(bar.global::<Theme>().get_infobar_slide().max(0) as u64);
-    DOCK_REVEAL.with(|timer| timer.stop());
-    DOCK_COMING.with(|coming| coming.set(true));
-    bar.set_slide(bar.get_content_height());
-    bar.window().with_winit_window(|native| {
-        show_top(hwnd_of(native), native.outer_size().width as i32, overhang, overhang * 2);
-        native.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
-    });
-    DOCK_PENDING.with(|pending| pending.set(Some((overhang, duration))));
-    slint::Timer::single_shot(DRAWN_AT_MOST, start_dock_glide);
-}
-
-/// After its first drawing, a window waits this long before it comes out (Windows' backdrop settles), and at most
-/// `DRAWN_AT_MOST` when no drawing is reported.
-pub const DRAWN_FIRST: Duration = Duration::from_millis(32);
-pub const DRAWN_AT_MOST: Duration = Duration::from_millis(150);
-
-/// Ctrl and the mouse reached the docked terminal's stretch of the top edge: it opens there.
-pub fn open_docked() {
-    if !docked() { return; }
-    with_bar(|bar| if !bar.window().is_visible() { present(bar); });
-}
-
 fn center_resized_window(bar: &Bar, vertically: bool) {
     if !bar.window().is_visible() { return; }
     bar.window().with_winit_window(|window| {
         let (Some(monitor), Ok(position)) = (window.current_monitor(), window.outer_position()) else { return; };
         let size = window.outer_size();
         if size.width == 0 || size.height == 0 { return; }
-        let screen = screen_for_monitor(monitor);
-        let area = placement::work_area(screen);
-        if docked() && DOCK_COMING.with(|coming| coming.get()) { return; }
-        let overhang = (f64::from(bar.global::<Theme>().get_infobar_radius()) * screen.scale).round() as i32;
-        let (x, y) = if docked() { (dock_left(screen, size.width as i32), screen.top - overhang) } else {
-            (placement::centered_left(area, size.width as i32), if vertically { area.top + (area.height - size.height as i32).max(0) / 2 } else { position.y })
-        };
+        let area = placement::work_area(screen_for_monitor(monitor));
+        let (x, y) = (placement::centered_left(area, size.width as i32), if vertically { area.top + (area.height - size.height as i32).max(0) / 2 } else { position.y });
         if x != position.x || y != position.y {
             window.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y));
         }
@@ -1992,18 +1781,7 @@ fn place_and_focus(bar: &Bar, centered: bool, tries: u32) {
     let placed = bar.window().with_winit_window(|window| {
         let screens: Vec<placement::Screen> = window.available_monitors().map(screen_for_monitor).collect();
         let monitor = placement::pick(&screens, placement::mouse());
-        // Docked: flush with the top edge of the screen, at its place there, as tall as the screen leaves.
-        if let (Some(monitor), true) = (monitor, docked()) {
-            let area = placement::work_area(monitor);
-            bar.set_screen_width((area.width as f64 / area.scale) as f32);
-            bar.set_screen_height(((area.top + area.height - monitor.top) as f64 / area.scale) as f32);
-            let px = |logical: f32| (f64::from(logical) * monitor.scale).round() as i32;
-            let theme = bar.global::<Theme>();
-            let (width, height, overhang) = (px(bar.get_content_width()), px(bar.get_content_height() + theme.get_infobar_radius()), px(theme.get_infobar_radius()));
-            let _ = height;
-            // Its place; it goes there once its frame is set (below), nothing of it seen yet.
-            DOCK_TARGET.with(|target| target.set(Some((dock_left(monitor, width), monitor.top - overhang, overhang))));
-        } else if let Some(screen) = monitor.map(placement::work_area) {
+        if let Some(screen) = monitor.map(placement::work_area) {
             bar.set_screen_width((screen.width as f64 / screen.scale) as f32);
             let preferred_height = if centered {
                 bar.set_screen_height((screen.height as f64 / screen.scale) as f32);
@@ -2020,7 +1798,6 @@ fn place_and_focus(bar: &Bar, centered: bool, tries: u32) {
     if placed.is_some() {
         #[cfg(windows)]
         configure_launcher_frame(bar);
-        begin_dock_reveal(bar);
         if bar.global::<BoardUi>().get_opened(){board_ui::focus_board(bar);}else{bar.invoke_focus_line();}
     } else if tries > 0 {
         slint::Timer::single_shot(std::time::Duration::from_millis(5), move || with_bar(|bar| place_and_focus(bar, centered, tries - 1)));
@@ -2070,10 +1847,8 @@ fn configure_launcher_frame(bar: &Bar) {
         let theme = bar.global::<Theme>();
         let opaque = theme.get_look() != settings::Look::Raycast as i32;
         let corners = if theme.get_nebula() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
-        // Docked, it has no glass: Windows draws the glass over the whole window, also where the coming has not shown it
-        // yet (an empty grey block); the theme's colour is shown only where it is drawn. The journal look is paper,
-        // opaque: glass only for Raycast's look.
-        if transparency_enabled() && !docked() && !opaque {
+        // The journal look is paper, opaque: glass only for Raycast's look.
+        if transparency_enabled() && !opaque {
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
             // DWM can keep a solid acrylic fallback across hide/show. Commit
             // the removal before requesting the material again on this HWND.
@@ -2095,7 +1870,7 @@ fn configure_launcher_frame(bar: &Bar) {
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
         // The journal look as a window: Windows rounds it smoothly and draws the outline in the theme's colour (a region
         // of our own leaves square, unsmoothed corners). Without that (Windows 10) the region below does it.
-        if opaque && !docked() && unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0 && attribute(DWMWA_WINDOW_CORNER_PREFERENCE, corners) {
+        if opaque && unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } != 0 && attribute(DWMWA_WINDOW_CORNER_PREFERENCE, corners) {
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(theme.get_look() != settings::Look::Journal as i32));
             attribute(DWMWA_BORDER_COLOR, color_ref);
             return (false, true);
@@ -2138,18 +1913,6 @@ fn round_window(bar: &Bar) {
     if bar.get_glass() || bar.get_dwm_frame() { return; }
     bar.window().with_winit_window(|window| {
         let Ok(handle) = window.window_handle() else { return };
-        // Docked: Windows rounds it (its top corners lie above the screen), without the thin line it draws round rounded
-        // windows and without an outline of our own; while it comes out, its shape is the coming's.
-        if docked() {
-            use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-            let hwnd = handle_hwnd(&handle);
-            let set = |name: i32, value: u32| unsafe { DwmSetWindowAttribute(hwnd, name as u32, (&value as *const u32).cast(), size_of::<u32>() as u32) };
-            set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-            if DOCK_COMING.with(|coming| coming.get()) { return; }
-            unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) };
-            set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
-            return;
-        }
         let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
         let size = window.outer_size();
         if size.width == 0 || size.height == 0 { return; }
@@ -2224,7 +1987,6 @@ fn hide_bar(bar: &Bar) {
         }));
     }
     let _ = bar.hide();
-    apart::hide();
 }
 
 fn toggle(bar: &Bar) {
@@ -2266,7 +2028,10 @@ fn connect_settings(settings: &SettingsWindow) {
     });
     let weak = settings.as_weak();
     settings.window().on_winit_window_event(move |window, event| {
-        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+        // The window's first symbols are drawn before it exists, so for 100 %; Windows reports no change when it then opens
+        // on a denser screen. So look at each frame whether they still fit, else they would be stretched and jagged.
+        let stale = || weak.upgrade().is_some_and(|settings| settings.global::<Theme>().get_pixel_scale() != window.scale_factor());
+        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) || (matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_)) && stale()) {
             let weak = weak.clone();
             slint::Timer::single_shot(Duration::ZERO, move || {
                 if let Some(window) = weak.upgrade() {
@@ -2507,6 +2272,12 @@ fn connect(bar: &Bar) {
         let effect = app.state.pane_effect(out);
         app.effect(effect);
     }));
+    bar.on_chart_pick(|item, back| with_app(|app| {
+        let Some(day_view::Item::Value(id)) = app.day_items.get(item.max(0) as usize).cloned() else { return };
+        let out = app.state.with_pane(|pane, cx| pane.chart_pick(cx, id, back as usize));
+        let effect = app.state.pane_effect(out);
+        app.effect(effect);
+    }));
     bar.on_day_click(|item, part| with_app(|app| {
         let Some(item) = app.day_items.get(item.max(0) as usize).cloned().filter(|_| item >= 0) else { return };
         let out = app.state.with_pane(|pane, cx| pane.click(cx, item, part));
@@ -2616,7 +2387,7 @@ fn connect(bar: &Bar) {
         app.close_notepad_viewer();
         let effect = app.state.open_notepad();
         app.effect(effect);
-        app.page.invoke_focus_notepad();
+        app.bar.invoke_focus_notepad();
     }));
     bar.on_notepad_new_note(|| with_app(|app| {
         app.close_notepad_viewer();
@@ -2637,7 +2408,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_list_key(|key| with_app(|app| {
         let out = app.state.notes_list_key(&key);
         if out.close { let effect = app.state.finish_notepad(false); return app.effect(effect); }
-        if let Some(query) = out.query { app.page.set_notepad_query(query.into()); }
+        if let Some(query) = out.query { app.bar.set_notepad_query(query.into()); }
         if let Some(target) = out.target { app.show_notepad_target(target); }
         app.effect(out.effect);
         app.draw_notepad_choices();
@@ -2645,7 +2416,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_list_menu(|key| with_app(|app| { let effect = app.state.notes_list_menu(&key); app.effect(effect); }));
     bar.on_notepad_list_drop(|key, index| with_app(|app| {
         let out = app.state.notes_list_drop(&key, index.max(0) as usize);
-        if let Some(query) = out.query { app.page.set_notepad_query(query.into()); }
+        if let Some(query) = out.query { app.bar.set_notepad_query(query.into()); }
         app.effect(out.effect);
         app.draw_notepad_choices();
     }));
@@ -2661,7 +2432,7 @@ fn connect(bar: &Bar) {
     bar.on_notepad_close_viewer(|| with_app(App::close_notepad_viewer));
     bar.on_notepad_scope(|day| with_app(|app| {
         app.state.set_notepad_day_filter(day);
-        app.page.set_notepad_on_day(day);
+        app.bar.set_notepad_on_day(day);
         app.draw_notepad_choices();
     }));
     bar.on_notepad_indent_edit(|text, anchor, cursor, reverse| {
@@ -2674,7 +2445,7 @@ fn connect(bar: &Bar) {
             .unwrap_or_else(|| NotepadIndent { text, anchor: -1, cursor: -1 })
     });
     bar.on_notepad_link(|url| with_app(|app| {
-        if app.state.attach_notepad(notebook::Attachment::link(&url)) { app.page.set_notepad_query("".into()); }
+        if app.state.attach_notepad(notebook::Attachment::link(&url)) { app.bar.set_notepad_query("".into()); }
         app.draw();
     }));
     bar.on_notepad_image(choose_notepad_image);
@@ -2687,10 +2458,10 @@ fn connect(bar: &Bar) {
     });
     bar.on_notepad_edited(|body, text| with_app(|app| {
         app.state.edit_notepad(body, &text);
-        app.page.set_notepad_can_save(app.state.notepad().is_some_and(|draft| draft.can_save()));
+        app.bar.set_notepad_can_save(app.state.notepad().is_some_and(|draft| draft.can_save()));
         let notice = app.footer_notice();
-        app.page.set_notice_is_error(notice.is_some());
-        app.page.set_notice(notice.unwrap_or_default().into());
+        app.bar.set_notice_is_error(notice.is_some());
+        app.bar.set_notice(notice.unwrap_or_default().into());
     }));
     bar.on_notepad_finish(|save| with_app(|app| { let effect = app.state.finish_notepad(save); app.effect(effect); }));
     bar.on_search_edited(|text, cursor| with_app(|app| { app.state.search_at(&text, cursor.max(0) as usize); app.draw(); }));
@@ -2711,8 +2482,7 @@ fn connect(bar: &Bar) {
     }));
     bar.on_escape_fallback(|| with_app(|app| {
         app.hide_timer.stop();
-        // In the terminal's own window only: apart, the analysis has its own Esc.
-        if app.analysis.open && app.apart.is_none() { app.close_analysis(); return; }
+        if app.analysis.open { app.close_analysis(); return; }
         let effect = app.state.escape();
         app.effect(effect);
     }));
@@ -2777,21 +2547,6 @@ fn main() {
                 let attributes = attributes.with_transparent(false);
                 if CREATING_LAUNCHER.with(|creating| creating.get()) {
                     attributes.with_skip_taskbar(true).with_decorations(false)
-                } else if apart::CREATING.with(|creating| creating.get()) {
-                    // A page's own window (docked style): moved only, without a taskbar entry, rounded by Windows.
-                    use slint::winit_030::winit::platform::windows::CornerPreference;
-                    use slint::winit_030::winit::window::WindowButtons;
-                    attributes.with_skip_taskbar(true).with_decorations(false).with_undecorated_shadow(true)
-                        .with_resizable(false).with_enabled_buttons(WindowButtons::CLOSE)
-                        .with_corner_preference(CornerPreference::Round)
-                        .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
-                } else if infobar::CREATING.with(|creating| creating.get()) {
-                    // The info bar: rounded by Windows, its top corners above the screen (infobar.rs).
-                    use slint::winit_030::winit::platform::windows::CornerPreference;
-                    attributes.with_skip_taskbar(true).with_decorations(false).with_undecorated_shadow(true)
-                        .with_corner_preference(CornerPreference::Round)
-                        .with_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop)
-                        .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
                 } else if reminder::CREATING.with(|creating| creating.get()) {
                     // The reminder cards: above everything, without a taskbar entry and without taking the keyboard.
                     use slint::winit_030::winit::platform::windows::CornerPreference;
@@ -2864,12 +2619,6 @@ fn main() {
     GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
         if event.state != HotKeyState::Pressed { return; }
         let _ = slint::invoke_from_event_loop(move || {
-            let info_bar = APP.with(|slot| slot.borrow().as_ref().and_then(|app| {
-                (app.infobar_hotkey.is_some_and(|key| key.id() == event.id)
-                    && !app.settings.as_ref().is_some_and(|settings| settings.get_recording()))
-                    .then_some((app.state.preferences.info_bar, app.state.language))
-            }));
-            if let Some((prefs, language)) = info_bar { infobar::toggle(prefs, language); return; }
             let bar = APP.with(|slot| slot.borrow().as_ref().and_then(|app| {
                 (app.active_hotkey.is_some_and(|key| key.id() == event.id)
                     && !app.settings.as_ref().is_some_and(|settings| settings.get_recording()))
@@ -2883,8 +2632,6 @@ fn main() {
     // Preserve drafts when the launcher hides on focus loss.
     bar.window().on_winit_window_event(|window, event| {
         if matches!(event, WindowEvent::RedrawRequested) {
-            // Docked and waiting above the screen: drawn now, so it may come down.
-            if DOCK_PENDING.with(|pending| pending.get().is_some()) { slint::Timer::single_shot(DRAWN_FIRST, start_dock_glide); }
             APP.with(|slot| {
                 if let Ok(mut slot) = slot.try_borrow_mut() {
                     if let Some(app) = slot.as_mut() { app.paint_pending_ink(); }
@@ -2906,14 +2653,6 @@ fn main() {
             slint::Timer::single_shot(Duration::ZERO, || with_app(|app| {
                 // A file dialog hands the focus back late: its focus loss arrives after the dialog closed.
                 if PICKING_IMAGE.with(|picking| picking.get()) || app.bar.window().with_winit_window(|w| w.has_focus()) == Some(true) { return; }
-                if app.apart.is_some() {
-                    // The focus may be on its way into the window apart: looked at once it arrived.
-                    slint::Timer::single_shot(Duration::from_millis(60), || with_app(|app| {
-                        if PICKING_IMAGE.with(|picking| picking.get()) || apart::foreground_is_ours() { return; }
-                        hide_bar(&app.bar);
-                    }));
-                    return;
-                }
                 if !app.board.as_ref().is_some_and(|b|b.editor==2) {hide_bar(&app.bar);}
             }));
         }
@@ -2945,22 +2684,15 @@ fn main() {
     });
     state.metrics = metrics(&bar);
     if let Some(width) = preferences.calendar_label_width { state.metrics.label_w = clamp_label_width(&bar, width as f32, preferences.week_numbers); }
-    let (page, tag_window) = (bar.clone_strong(), bar.clone_strong());
-    APP.with(|app| *app.borrow_mut() = Some(App { mail_review: None, apart: None, page, tag_window, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+    APP.with(|app| *app.borrow_mut() = Some(App { mail_review: None, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
         bar, settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, mail_ui: Default::default(), preferences_path, journal_language, restore_launcher: false, state, notice,
-        hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
+        hide_timer: slint::Timer::default(), bindings, hotkeys, active_hotkey, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
     with_app(|app| {
         app.bar.set_notepad_width(app.state.preferences.notepad_width.map_or(0.0, f32::from));
         app.bar.set_notepad_wide(app.state.preferences.notepad_wide);
         app.refresh_board_scopes();
+        app.apply_look();
         app.draw();
-        // The info bar: its shortcut and the edge, only while it is switched on.
-        let info_bar = app.state.preferences.info_bar;
-        if info_bar.enabled {
-            let bindings = app.bindings.clone();
-            if let Err(error) = app.register_info_bar(&bindings) { eprintln!("J-TerminaL: Info-Leiste: {error}"); }
-        }
-        app.apply_dock();
     });
     with_app(|app| app.tick.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_app(|app| {
         if app.board.as_ref().is_some_and(|b|b.changed.is_some()) || app.bar.window().is_visible() { app.tick_board(); }
@@ -3110,10 +2842,10 @@ mod tests {
         connect(&bar);
         let mut state = form::Form::at(Some(journal), texts::Language::De, repeat::d("2026-11-18"), 800);
         state.metrics = metrics(&bar);
-        APP.with(|slot| *slot.borrow_mut() = Some(App { mail_review: None, apart: None, page: bar.clone_strong(), tag_window: bar.clone_strong(), tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
+        APP.with(|slot| *slot.borrow_mut() = Some(App { mail_review: None, tag_editor: None, floating_notes:Default::default(),board:None, analysis: Default::default(), board_images:Default::default(), notepad_media: NotepadMedia::default(), notepad_list_query: Default::default(),
             bar: bar.clone_strong(), settings: None, settings_navigation: Default::default(), drive_ui: Default::default(), drive_notice: None, mail_ui: Default::default(), preferences_path: None,
             journal_language: texts::Language::De, restore_launcher: false, state, notice: None, hide_timer: slint::Timer::default(),
-            bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, infobar_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
+            bindings: shortcuts::Bindings::default(), hotkeys: None, active_hotkey: None, day_items: Vec::new(), side_cells: Vec::new(), side_icons: LazyIcons::new(|row, icon| row.icon = icon), tag_icons: LazyIcons::new(|row, icon| row.icon = icon), tick: slint::Timer::default(), draw_timer: slint::Timer::default(), fill_epoch: 0 }));
         let settings_open = || with_app_value(|app| app.settings.as_ref().is_some_and(|settings| settings.window().is_visible()));
         let settings = || with_app_value(|app| app.settings.as_ref().unwrap().clone_strong());
         let open_footer_menu = || {
@@ -3767,6 +3499,27 @@ mod tests {
             assert_eq!(stress(), 10);
             type_text(&bar, "3");
             assert_eq!(stress(), 3);
+            // Not editing: a click in the chart only chooses the day, also the oldest one shown; the next one sets its value.
+            send_key_combo(&bar, [K::Escape]);
+            assert_eq!(bar.get_chart_back(), -1);
+            let oldest = slint::LogicalPosition::new(theme.get_padding() + theme.get_chart_axis_width() + theme.get_gap() + 1.0, chart_top + (chart_y - chart_top) * 11.0 / 6.0);
+            let before = with_app_value(|app| app.state.journal.as_ref().unwrap().store.period_data().unwrap());
+            click(&bar, oldest);
+            assert_eq!((bar.get_chart_back(), bar.get_chart_selected()), (6, 1));
+            assert_eq!(with_app_value(|app| app.state.journal.as_ref().unwrap().store.period_data().unwrap()), before);
+            click(&bar, oldest);
+            assert_eq!((bar.get_chart_back(), stress()), (6, 1));
+            // A click on a point of another value takes that value and its day.
+            let plot_height = (chart_y - chart_top) * 2.0;
+            let plot_right = chart_x;
+            let plot_width = plot_right - oldest.x + 1.0;
+            let rating = bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap().dials.row_data(0).unwrap();
+            let (day, value) = rating.history.iter().enumerate().find(|(day, value)| *day > 0 && *value >= 0.0).unwrap();
+            let there = with_app_value(|app| app.state.journal.as_ref().unwrap().store.period_data().unwrap());
+            click(&bar, slint::LogicalPosition::new(oldest.x - 1.0 + plot_width * day as f32 / 6.0, chart_top + plot_height * (1.0 - value)));
+            assert_eq!((bar.get_chart_selected(), bar.get_chart_back()), (0, 6 - day as i32));
+            assert_eq!(with_app_value(|app| app.state.journal.as_ref().unwrap().store.period_data().unwrap()), there, "Nothing written.");
+            capture(&bar, "day-chart-picked");
             for (look, orientation, name) in [
                 (settings::Look::Nebula, settings::Orientation::Horizontal, "day-chart-nebula"),
                 (settings::Look::Journal, settings::Orientation::Horizontal, "day-chart-light"),
@@ -3784,35 +3537,6 @@ mod tests {
                 assert_eq!(bar.get_day_footer_height() + theme.get_day_bottom(), bar.get_day_page_height());
                 capture(&bar, name);
             }
-            bar.set_docked(true);
-            theme.set_look(settings::Look::Raycast as i32);
-            with_app(App::draw);
-            fit_viewport(&bar);
-            assert_eq!(bar.get_day_footer_height() + theme.get_day_bottom(), bar.get_day_page_height());
-            capture(&bar, "day-chart-docked");
-            let pick_y = theme.get_infobar_radius() + theme.get_line_height() + theme.get_chart_short_heading() + theme.get_chart_key_height() / 2.0;
-            let keys = bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap();
-            assert_eq!(keys.dial_columns, 3, "All three ratings fit in a narrow window.");
-            click(&bar, slint::LogicalPosition::new(bar.get_form_space() * 5.0 / 6.0, pick_y));
-            assert_eq!(bar.get_chart_selected(), 2);
-            let mut many = data.clone();
-            for name in ["Sport", "Fokus", "Energie"] {
-                many["scales"].as_array_mut().unwrap().push(serde_json::json!({"id":name,"name":name,"min":0,"max":10,"color":"#37bd99"}));
-            }
-            let show_scales = |values: &serde_json::Value| with_app(|app| {
-                app.state.journal.as_ref().unwrap().store.save_period_data(&values.to_string()).unwrap();
-                app.state.reload();
-                app.draw();
-            });
-            show_scales(&many);
-            let keys = bar.get_day_footer_rows().iter().find(|r| r.kind == 7).unwrap();
-            assert_eq!((keys.dial_columns, keys.dials.row_count()), (4, 6));
-            capture(&bar, "day-chart-many");
-            click(&bar, slint::LogicalPosition::new(bar.get_form_space() - theme.get_padding() - theme.get_chart_key_arrow() / 2.0, pick_y));
-            click(&bar, slint::LogicalPosition::new(bar.get_form_space() / 5.0, pick_y));
-            assert_eq!(bar.get_chart_selected(), 4);
-            show_scales(&data);
-            bar.set_docked(false);
             theme.set_look(settings::Look::JournalNight as i32);
             with_app(App::draw);
             fit_viewport(&bar);
@@ -3844,25 +3568,6 @@ mod tests {
                 app.draw();
             });
             fit_viewport(&bar);
-        }
-        // Docked, `/Bewertung` shows only the rating and the values (their dials drawn) at the top of the left side.
-        {
-            let kinds = |bar: &Bar| bar.get_day_footer_rows().iter().map(|row| row.kind).collect::<Vec<_>>();
-            DOCKED.with(|cell| cell.set(true));
-            bar.set_docked(true);
-            with_app(|app| { app.state.preferences.style = settings::TerminalStyle::Docked; app.state.dock_part = form::DockPart::Values; app.draw(); });
-            assert!(bar.get_day_footer_only());
-            assert!(kinds(&bar).contains(&7) && !kinds(&bar).contains(&3), "{:?}", kinds(&bar));
-            assert!(bar.get_day_rows().iter().all(|row| row.kind != 1), "No entries.");
-            capture(&bar, "docked-values");
-            with_app(|app| { app.state.dock_part = form::DockPart::Activities; app.draw(); });
-            assert!(kinds(&bar).contains(&3) && !kinds(&bar).contains(&7), "{:?}", kinds(&bar));
-            capture(&bar, "docked-activities");
-            with_app(|app| { app.state.preferences.style = settings::TerminalStyle::Window; app.state.dock_part = form::DockPart::Entries; app.draw(); });
-            DOCKED.with(|cell| cell.set(false));
-            bar.set_docked(false);
-            with_app(App::draw);
-            assert!(!bar.get_day_footer_only());
         }
         capture(&bar, "search");
         type_text(&bar, "Workshop");
@@ -4019,18 +3724,41 @@ mod tests {
             assert_eq!(with_app_value(|app| app.state.view), View::Week);
             bar.invoke_view_choose(0);
             assert_eq!(with_app_value(|app| app.state.view), View::Day);
-            // Only the day on: the switch gives way to the slash again.
+            // The pointer itself, in each look: over the view shown the others open at its left, a click goes on to the next.
+            for (look, name) in [(settings::Look::Journal, "view-switch-journal"), (settings::Look::Raycast, "view-switch")] {
+                bar.global::<Theme>().set_look(look as i32);
+                fit_viewport(&bar);
+                let theme = bar.global::<Theme>();
+                let word = slint::LogicalPosition::new(theme.get_form_width() - theme.get_padding() + theme.get_accessory_gap() - 2.0 * theme.get_accessory_height() - 10.0, theme.get_line_height() / 2.0);
+                bar.window().dispatch_event(WindowEvent::PointerMoved { position: word });
+                capture(&bar, name);
+                for next in [View::Week, View::Month, View::Quarter, View::Year, View::Day] {
+                    click(&bar, word);
+                    assert_eq!(with_app_value(|app| app.state.view), next, "A click goes on to the next view.");
+                }
+                // Open: a word further left is another view, taken directly.
+                bar.window().dispatch_event(WindowEvent::PointerMoved { position: word });
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+                let left = slint::LogicalPosition::new(word.x - 45.0, word.y);
+                click(&bar, left);
+                assert_eq!(with_app_value(|app| app.state.view), View::Year, "The neighbour of the view shown.");
+                bar.invoke_view_choose(0);
+                bar.window().dispatch_event(WindowEvent::PointerExited);
+            }
+            // Only the day on: no switch.
             with_app(|app| { let mut f = app.state.preferences.features; for view in [View::Week, View::Month, View::Quarter, View::Year] { f = f.with_view(view, false); } app.state.preferences.features = f; app.draw(); });
             assert_eq!(bar.get_views().row_count(), 1);
             key_with_modifiers(&bar, &[K::Control], &char::from(K::Tab).to_string());
             assert_eq!(with_app_value(|app| app.state.view), View::Day, "Nothing to switch to.");
             bar.invoke_focus_line();
         }
-        // The inline slash opens exactly the command list that typing '/' opens. A tap
-        // on the same spot clears it and returns input to the search field.
+        // '/' opens the command list; a click on the cross clears it and returns input to the search field.
         let theme = bar.global::<Theme>();
         let query_tool = slint::LogicalPosition::new(theme.get_form_width() - theme.get_padding() - 3.5 * theme.get_accessory_height(), theme.get_line_height() / 2.0);
         click(&bar, query_tool);
+        assert_eq!(bar.get_search_text(), "", "Nothing there to click while nothing is written.");
+        bar.invoke_focus_line();
+        type_text(&bar, "/");
         assert_eq!(bar.get_search_text(), "/");
         assert_eq!(bar.get_commands().row_data(0).unwrap().heading.as_str(), "Befehle");
         capture(&bar, "launcher-commands");
@@ -4539,19 +4267,34 @@ mod tests {
         send_key_combo(&bar, [K::F1]);
         let period_window = settings();
         // F1 → Funktionen: the views and their parts as switches; a click switches one.
-        period_window.invoke_navigate(5);
+        period_window.invoke_navigate(settings::Page::Features as i32);
         assert_eq!(period_window.get_period_page(), 0);
         let feature_rows = period_window.get_rows();
         let week_entries = feature_rows.iter().position(|row| row.id == "feature:week:entries").expect("The week's own entries.");
         assert_eq!(feature_rows.row_data(week_entries).unwrap().index, 0);
         capture_window(period_window.window(), "settings-features");
+        // On a denser screen every symbol of the window is drawn for exactly the pixels it takes.
+        period_window.invoke_navigate(settings::Page::Workspace as i32);
+        let physical = period_window.window().size();
+        let settings_scale = |scale: f32| {
+            let window = period_window.window();
+            window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
+            window.set_size(slint::PhysicalSize::new((physical.width as f32 * scale) as u32, (physical.height as f32 * scale) as u32));
+            window.dispatch_event(WindowEvent::Resized { size: slint::LogicalSize::new(physical.width as f32, physical.height as f32) });
+        };
+        settings_scale(1.5);
+        with_app(|app| app.draw_settings_labels(&period_window));
+        let sizes = period_window.global::<Theme>();
+        for category in period_window.get_categories().iter() {
+            assert_eq!(category.icon.size().width as f32, sizes.get_settings_icon_size() * 1.5);
+            assert_eq!(category.hero_icon.size().width as f32, sizes.get_settings_hero_symbol() * 1.5);
+        }
+        capture_window(period_window.window(), "settings-workspace-150");
+        settings_scale(1.0);
+        with_app(|app| app.draw_settings_labels(&period_window));
         with_app(|app| { app.change_feature("feature:week:entries", true); });
         assert!(with_app_value(|app| app.state.preferences.features.has(features::View::Week, features::Module::Entries) && app.state.preferences.features_set));
         with_app(|app| { app.change_feature("feature:week:entries", false); });
-        // F1 → Info-Leiste: off at first, only its switch; on, the shortcut, the edge and each part as a switch.
-        period_window.invoke_navigate(settings::Page::InfoBar as i32);
-        let ids = |window: &SettingsWindow| window.get_rows().iter().map(|row| row.id.to_string()).collect::<Vec<_>>();
-        assert_eq!(ids(&period_window), ["infobar:mouse", "infobar:enabled"], "The mouse also opens the docked terminal: its switch is there with the bar off.");
         // F1 → Allgemein → Aussehen: the journal look on lavender paper, light and at night, in the window's own theme only.
         let raycast_background = theme.get_background();
         let standard_footer_height = theme.get_footer_height();
@@ -4561,6 +4304,8 @@ mod tests {
         assert_eq!((theme.get_ui_font().as_str(), theme.get_hand_font().as_str()), ("Nunito", "Mali"));
         assert_eq!(period_window.global::<Theme>().get_look(), 0, "The settings window keeps its own design.");
         assert!(theme.get_linear_meter() && theme.get_meter_radius() > 0.0);
+        let ticket = bar.get_cal_tickets().iter().find(|ticket| ticket.title == "Zahnarzt").expect("Tickets in the journal look.");
+        assert!(ticket.has_color && !ticket.has_tint && ticket.weekday == "Do" && ticket.distance == "morgen");
         capture(&bar, "journal");
         with_app(|app| { let effect = app.state.toggle_menu(); app.effect(effect); });
         capture(&bar, "journal-menu");
@@ -4584,57 +4329,28 @@ mod tests {
         assert_eq!(theme.get_accent(), slint::Color::from_rgb_u8(0x49, 0xb9, 0xa5));
         assert_eq!(period_window.invoke_submit_text(settings::NEBULA_COLOR_ROW.into(), "".into()), "");
         assert_eq!(theme.get_accent(), slint::Color::from_rgb_u8(0xa6, 0x6c, 0xf0));
-        period_window.invoke_navigate(settings::Page::InfoBar as i32);
         let ticket = bar.get_cal_tickets().iter().find(|ticket| ticket.title == "ZAHNARZT").unwrap();
         assert!(ticket.has_tint && ticket.distance == "morgen");
         let preview = bar.invoke_ticket_preview_entry(ticket.index);
         assert_eq!(preview.title.as_str(), "Zahnarzt");
         assert!(preview.description.starts_with("Versichertenkarte"));
         capture(&bar, "nebula");
-        // F1 → Allgemein → Terminal-Stil: docked at the top edge, the day view shows its entries only; its place is offered.
-        with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 1); });
-        assert!(bar.get_docked() && docked());
-        assert_eq!(theme.get_look(), 0, "Docked, it looks as Raycast.");
-        with_app(|app| app.draw());
-        assert!(bar.get_content_width() <= theme.get_dock_width() && !bar.get_stacked(), "Docked: the smaller variant.");
-        capture(&bar, "docked");
-        with_app(|app| { let effect = app.state.toggle_menu(); app.effect(effect); });
-        capture(&bar, "docked-menu");
-        with_app(|app| { let effect = app.state.close_menu(); app.effect(effect); });
-        assert!(with_app_value(|app| app.state.view().day.rows.iter().all(|row| row.kind != day_view::RowKind::Dials)));
-        let general = with_app_value(|app| settings::rows(&settings::Location::default(), &app.state.preferences, &app.bindings, texts::Language::De));
-        assert!(general.iter().any(|row| row.preference == PreferenceKey::DockSlot) && !general.iter().any(|row| matches!(row.preference, PreferenceKey::WindowPosition | PreferenceKey::Look)));
-        with_app(|app| { app.change_preference(PreferenceKey::TerminalStyle, 0); });
-        assert!(!bar.get_docked() && !docked());
-        assert_eq!(theme.get_look(), 3, "As a window again: its own look.");
-        with_app(|app| { app.change_preference(PreferenceKey::Look, 0); });
+        // Without tickets the calendar's head is flat, in every look, and the days begin right under it.
+        for (look, name) in [(3, "nebula-flat"), (2, "journal-night-flat"), (1, "journal-flat"), (0, "raycast-flat")] {
+            with_app(|app| { app.change_preference(PreferenceKey::Look, look); });
+            let high = theme.get_cal_head_height();
+            assert!(bar.get_cal_tickets().row_count() > 0, "Tickets in every look.");
+            with_app(|app| { app.change_preference(PreferenceKey::Tickets, 0); });
+            let flat = theme.get_cal_head_height();
+            assert!(flat <= high / 2.0 && bar.get_cal_tickets().row_count() == 0);
+            assert_eq!(with_app_value(|app| app.state.metrics.head_h), flat);
+            assert!(bar.get_cal_bands().iter().any(|band| band.y <= flat && band.y + band.h > flat), "No gap under the head.");
+            capture(&bar, name);
+            with_app(|app| { app.change_preference(PreferenceKey::Tickets, 1); });
+            assert_eq!((theme.get_cal_head_height(), with_app_value(|app| app.state.metrics.head_h)), (high, high));
+        }
+        capture(&bar, "raycast-tickets");
         assert!(!theme.get_journal() && theme.get_background() == raycast_background);
-        with_app(|app| { app.change_info_bar("infobar:enabled", true); });
-        assert_eq!(ids(&period_window), ["infobar:mouse", "infobar:enabled", "infobar-toggle", "", "infobar:clock", "infobar:date", "infobar:system", "infobar:values"]);
-        // Its place: a choice of left, middle and right.
-        with_app(|app| { app.change_preference(PreferenceKey::InfoNowSlot, 0); });
-        assert_eq!(with_app_value(|app| app.state.preferences.info_bar.now_slot), infobar::Slot::Left);
-        with_app(|app| { app.change_preference(PreferenceKey::InfoNowSlot, 1); });
-        capture_window(period_window.window(), "settings-infobar");
-        for part in ["values", "system", "clock"] { with_app(|app| { app.change_info_bar(&format!("infobar:{part}"), false); }); }
-        assert!(with_app_value(|app| !app.state.preferences.info_bar.clock && app.state.preferences.info_bar.date));
-        with_app(|app| { app.change_info_bar("infobar:date", false); });
-        assert!(with_app_value(|app| app.state.preferences.info_bar.date), "One part stays on.");
-        for part in ["values", "system", "clock"] { with_app(|app| { app.change_info_bar(&format!("infobar:{part}"), true); }); }
-        // Its shortcut opens "Jetzt" as a window of its own, made anew each time and dropped when closed.
-        let (prefs, language) = with_app_value(|app| (app.state.preferences.info_bar, app.state.language));
-        infobar::toggle(prefs, language);
-        let window = infobar::window().unwrap();
-        assert!(window.get_full_width() >= window.global::<Theme>().get_infobar_min_width());
-        capture_window(window.window(), "infobar-now");
-        drop(window);
-        infobar::toggle(prefs, language);
-        assert!(!infobar::is_open());
-        infobar::open(prefs, language, true);
-        assert!(infobar::is_open());
-        with_app(|app| { app.change_info_bar("infobar:enabled", false); });
-        assert!(!infobar::is_open(), "Switched off, it closes.");
-        assert!(with_app_value(|app| app.infobar_hotkey.is_none()));
         period_window.invoke_navigate(settings::Page::Activities as i32);
         assert_eq!(period_window.get_period_page(), 1);
         let names = |window: &SettingsWindow| window.get_period_rows().iter().map(|row| row.name.to_string()).collect::<Vec<_>>();
@@ -4786,8 +4502,8 @@ mod tests {
             with_app(|app| assert_eq!(app.state.preferences.reopen_after, 12));
             with_app(|app| { app.change_preference(PreferenceKey::ReopenAfter, 5); });
         }
-        // The calendar's page has only switches (the designs' cards are coloured).
-        keys_window.invoke_navigate(settings::Page::Calendar as i32);
+        // The workspace's page has no coloured cards.
+        keys_window.invoke_navigate(settings::Page::Workspace as i32);
         let pixels = keys_window.window().take_snapshot().unwrap();
         let scale = keys_window.window().scale_factor();
         let right = pixels.width() as f32 - (settings_theme.get_settings_padding() + settings_theme.get_settings_row_inset()) * scale;
@@ -5332,27 +5048,6 @@ mod tests {
         assert_eq!((at_lane.r, at_lane.g, at_lane.b), (head.red(), head.green(), head.blue()), "The month heading is visible over multiday lanes.");
         visual.hide().unwrap();
 
-        // A page's own window (docked style): its own size, × in the page's top line (no caption), the notepad over its
-        // whole width, no calendar and nothing stacked.
-        let apart = Bar::new().unwrap();
-        let theme = apart.global::<Theme>();
-        apart.set_apart(true);
-        apart.set_screen_width(1600.0);
-        apart.set_screen_height(900.0);
-        apart.set_notepad_open(true);
-        assert_eq!(apart.get_content_width(), theme.get_apart_width());
-        assert_eq!(apart.get_content_height(), theme.get_apart_height());
-        assert_eq!(apart.get_form_space(), apart.get_content_width(), "The notepad takes the whole window.");
-        assert!(!apart.get_stacked());
-        // On a small screen it keeps inside what is left under the terminal.
-        apart.set_screen_width(700.0);
-        apart.set_screen_height(380.0);
-        assert_eq!((apart.get_content_width(), apart.get_content_height()), (700.0, 380.0));
-        apart.show().unwrap();
-        apart.set_notepad_heading("Notizblock".into());
-        assert_eq!(apart.window().size().height as f32, 380.0, "No caption above the page.");
-        capture(&apart, "apart-notepad");
-        apart.hide().unwrap();
         if std::env::var_os("J_TERMINAL_UI_CAPTURE").is_some() {
             // A closed, checkpointed fixture for native visual and memory checks with --data, never the real vault.
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-check/native-test");

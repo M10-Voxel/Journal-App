@@ -41,7 +41,6 @@ struct Group {
 const GROUPS: &[Group] = &[
     Group { name: ["Allgemein", "General"], shortcuts: &[
         binding!("window-toggle", SYSTEM, "Ctrl+Alt+Space", "J-TerminaL ein- oder ausblenden", "Show or hide J-TerminaL"),
-        binding!("infobar-toggle", SYSTEM, "Ctrl+Alt+I", "Info-Leiste „Jetzt“ öffnen oder schließen (wenn in F1 eingeschaltet)", "Open or close the info bar \"Now\" (when switched on in F1)"),
         binding!("settings", WINDOW, "F1", "Einstellungen öffnen oder schließen", "Open or close settings"),
         binding!("day-actions", WINDOW, "Ctrl+K", "Aktionen öffnen oder schließen", "Open or close the actions"),
         fixed!("Home / End", "Im ungefilterten Aktionsmenü zur ersten oder letzten Aktion springen", "Jump to the first or last action when the menu search is empty"),
@@ -88,7 +87,7 @@ const GROUPS: &[Group] = &[
         binding!("day-remove", ENTRY_ACTIONS | FORM | NOTES, "Alt+Delete", "Löschen (Eintrag, Zettel, Ordner; bei Serien mit Auswahl)", "Delete (entry, note, folder; with a choice for series)"),
         fixed!("PgDn / PgUp", "Tagesansicht auf zwei Seiten vor- oder zurückblättern", "Turn the two-page day view forward or back"),
         fixed!("Enter / Esc", "Bewertung im Diagramm bearbeiten oder zur Auswahl zurückkehren", "Edit a rating in the chart or return to selection"),
-        fixed!("Shift+Tab / Tab", "Im Diagramm bis zu drei Tage zurück oder wieder vor", "Move back up to three days or forward in the chart"),
+        fixed!("Shift+Tab / Tab", "Im Diagramm einen Tag zurück (bis zum ersten gezeigten) oder wieder vor", "Move a day back (up to the first one shown) or forward in the chart"),
         fixed!("← / → / 0–9 / Del", "Regler schrittweise ändern, Wert eingeben oder zurücksetzen", "Adjust a dial, type a value or reset"),
         fixed!("Enter", "Aktivitätstimer starten oder pausieren", "Start or pause the activity timer"),
         binding!("day-timer-stop", DAY, "Shift+Enter", "Aktivitätstimer stoppen", "Stop the activity timer"),
@@ -346,9 +345,6 @@ impl Bindings {
 
     pub fn system_hotkey(&self) -> HotKey { self.effective("window-toggle").expect("default global hotkey") }
     pub fn default_system_hotkey(&self) -> HotKey { self.defaults["window-toggle"] }
-    /// A global shortcut by its id (`infobar-toggle`), as set and by default.
-    pub fn global(&self, id: &str) -> Option<HotKey> { self.effective(id) }
-    pub fn default_global(&self, id: &str) -> Option<HotKey> { self.defaults.get(id).copied() }
     pub fn register_system_hotkey(&self, mut register: impl FnMut(HotKey) -> bool) -> Option<HotKey> {
         let preferred = self.system_hotkey();
         if register(preferred) { return Some(preferred); }

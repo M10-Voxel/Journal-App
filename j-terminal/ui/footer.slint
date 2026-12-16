@@ -24,24 +24,22 @@ export component KeycapFace inherits Rectangle {
 export component KeyCaps inherits HorizontalLayout {
     in property <[string]> caps;
     in property <bool> lit;
-    // Smaller caps (the smaller actions card of the docked terminal).
-    in property <bool> small;
     spacing: Theme.keycap-gap;
     alignment: end;
     for cap in root.caps: KeycapFace {
         property <bool> symbol: cap == "↵" || cap == "⇧";
-        property <length> least: root.small ? Theme.keycap-small-height : Theme.keycap-min-width;
+        property <length> least: Theme.keycap-min-width;
         width: self.symbol ? self.least : max(self.least, cap-text.preferred-width + Theme.keycap-inset * 2);
-        height: root.small ? Theme.keycap-small-height : Theme.keycap-height;
+        height: Theme.keycap-height;
         y: (parent.height - self.height) / 2;
         lit: root.lit;
         if cap == "↵" || cap == "⇧": Image {
-            width: root.small ? Theme.keycap-small-size : Theme.keycap-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: Theme.keycap-icon-size; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             source: cap == "↵" ? KeyIcons.enter : KeyIcons.shift; colorize: root.lit ? Theme.strong : Theme.keycap-text;
         }
         cap-text := Text {
             text: cap == "↵" || cap == "⇧" ? "" : cap; color: root.lit ? Theme.strong : Theme.keycap-text;
-            font-family: Theme.hand-font; font-size: root.small ? Theme.keycap-small-size : Theme.keycap-size; font-weight: Theme.journal ? Theme.heading-weight : Theme.weight-medium;
+            font-family: Theme.hand-font; font-size: Theme.keycap-size; font-weight: Theme.journal ? Theme.heading-weight : Theme.weight-medium;
             horizontal-alignment: center; vertical-alignment: center;
         }
     }

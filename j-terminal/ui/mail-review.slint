@@ -185,7 +185,7 @@ export component MailReviewPane inherits Rectangle {
     in property <string> evidence;
     in property <styled-text> message;
     in property <string> error;
-    in property <bool> compact;
+
     callback decide(bool, MailReviewFields);
     callback close-review();
     callback preview(MailReviewFields);
@@ -211,8 +211,8 @@ export component MailReviewPane inherits Rectangle {
             return reject;
         }
         VerticalLayout {
-            padding: root.compact ? Theme.gap : Theme.padding;
-            spacing: root.compact ? Theme.calendar-gap : Theme.gap;
+            padding: Theme.padding;
+            spacing: Theme.gap;
             Text { text: root.subject; color: Theme.strong; font-family: Theme.hand-font; font-size: Theme.search-size; overflow: elide; }
             Text { text: root.sender; color: Theme.muted; font-size: Theme.row-size; overflow: elide; }
             if root.evidence != "": Text {

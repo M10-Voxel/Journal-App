@@ -272,8 +272,7 @@ component Card inherits Rectangle {
 }
 
 export component AnalysisView inherits Rectangle {
-    // Room kept free at the right of the top line (× of a window apart).
-    in property <length> end-space;
+
     background: Theme.background;
     forward-focus: keys;
     property <int> focus-request: AnalysisUi.focus-request;
@@ -323,11 +322,10 @@ export component AnalysisView inherits Rectangle {
         }
     }
 
-    // In a window apart its top line moves the window where nothing else takes the mouse.
-    if root.end-space > 0px: WindowMoveArea { x: 0px; y: 0px; width: root.width; height: Theme.line-height; }
+
     // The head: back, the period before, its name, the period after; at the right the four kinds of period.
     HorizontalLayout {
-        x: Theme.gap; y: 0px; height: Theme.line-height; width: parent.width - 2 * Theme.gap - root.end-space; spacing: Theme.gap;
+        x: Theme.gap; y: 0px; height: Theme.line-height; width: parent.width - 2 * Theme.gap; spacing: Theme.gap;
         Word { y: (Theme.line-height - self.height) / 2; label: "‹"; invoke => { AnalysisUi.command("back"); } }
         Word { y: (Theme.line-height - self.height) / 2; label: "←"; invoke => { AnalysisUi.command("prev"); } }
         VerticalLayout {

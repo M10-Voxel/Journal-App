@@ -21,11 +21,8 @@ impl Page {
         match self {
             Self::General => (["Allgemein", "General"], ["Fenster, Sprache und Bedienung.", "Window, language and controls."], "settings"),
             Self::Keyboard => (KEYBOARD, ["Lege die Tastenkürzel für das Terminal fest.", "Customize your terminal shortcuts."], "keyboard"),
-            Self::Entry => (["Eintragsformular", "Entry form"], ["Passe die Eingabe neuer Journaleinträge an.", "Choose how you enter new journal entries."], "square-pen"),
-            Self::Calendar => (["Kalender", "Calendar"], ["Wähle, welche Orientierungshilfen im Kalender erscheinen.", "Choose which guides appear in the calendar."], "calendar-days"),
-            Self::Notebook => (["Notizblock", "Notebook"], ["Lege fest, wie du deine Notizen öffnest und bearbeitest.", "Choose how you open and edit notes."], "book-open-text"),
+            Self::Workspace => (["Arbeitsfläche", "Workspace"], ["Eintragsformular, Kalender und Notizblock.", "Entry form, calendar and notebook."], "layout-dashboard"),
             Self::Features => (["Funktionen", "Features"], ["Was das Terminal zeigt. Ausgeschaltetes bleibt gespeichert und kommt beim Einschalten zurück.", "What the terminal shows. What is switched off stays saved and comes back when switched on."], "toggle-right"),
-            Self::InfoBar => crate::infobar::PAGE,
             Self::Activities => (["Aktivitäten", "Activities"], ["Deine tägliche Checkliste, wie in der Journal-App.", "Your daily checklist, as in the Journal app."], "activity"),
             Self::Values => (["Tageswerte", "Day values"], ["Tagesbewertung und eigene Werte wie Stress oder Schlaf.", "The daily rating and values of your own such as stress or sleep."], "gauge"),
             Self::Sync => (["Synchronisierung", "Sync"], ["Mit Google Drive zwischen deinen Geräten abgleichen, wie in der Journal-App.", "Sync between your devices through Google Drive, as in the Journal app."], "cloud-sync"),
@@ -80,28 +77,20 @@ pub struct Group {
 }
 
 use PreferenceKey::*;
-const NO_HEADING: Text = ["", ""];
 /// The options of F1 by page and group, in reading order. Whether one is offered now: `Preferences::shown`.
 pub const GROUPS: &[Group] = &[
     Group { page: Page::General, heading: ["Design", "Design"], options: &[
         OptionText { key: Look, title: ["Aussehen", "Look"],
-            detail: ["Gilt für das Terminal als Fenster. Angedockt sieht es aus wie Raycast.", "For the terminal as a window. Docked, it looks like Raycast."],
+            detail: ["Farbgebung und Schriften des Terminals.", "Colors and fonts of the terminal."],
             choices: &[["Raycast", "Raycast"], ["Journal", "Journal"], ["Journal (Nacht)", "Journal (night)"], ["Nebula", "Nebula"]] },
         OptionText { key: NebulaColor, title: ["Nebula-Primärfarbe", "Nebula primary color"],
             detail: ["Farbton und Helligkeit im Farbwähler einstellen oder einen Hex-Code eingeben.", "Choose the hue and brightness visually or enter a hex color."],
             choices: &[] },
         OptionText { key: Tickets, title: ["Tickets über dem Kalender", "Tickets above the calendar"],
-            detail: ["Die nächsten Termine und Mails als Tickets neben dem Monat.", "The next events and mails as tickets beside the month."],
+            detail: ["Die nächsten Termine und Mails als Tickets neben dem Monat. Ohne sie ist die Kopfzeile flacher.", "The next events and mails as tickets beside the month. Without them the head is flatter."],
             choices: &[] },
     ] },
     Group { page: Page::General, heading: ["Fenster", "Window"], options: &[
-        OptionText { key: TerminalStyle, title: ["Terminal-Stil", "Terminal style"],
-            detail: ["Als Fenster oder oben am Bildschirmrand angedockt (Strg+Alt+Leertaste). Angedockt zeigt die Tagesansicht zuerst die Einträge. Strg und die Maus am oberen Rand öffnen es dort.",
-                "As a window, or docked at the top edge of the screen (Ctrl+Alt+Space). Docked, the day view opens on entries. Ctrl and the mouse at the top edge open it there."],
-            choices: &[["Fenster", "Window"], ["Oben angedockt", "Docked at the top"]] },
-        OptionText { key: DockSlot, title: ["Position am oberen Rand", "Place on the top edge"],
-            detail: ["Wo das angedockte Terminal aufgeht.", "Where the docked terminal opens."],
-            choices: &[["Links", "Left"], ["Mitte", "Middle"], ["Rechts", "Right"]] },
         OptionText { key: WindowPosition, title: ["Fensterposition", "Window position"],
             detail: ["Öffnet das Terminal auf dem Bildschirm mit dem Mauszeiger.", "Place the terminal on the display that contains the pointer."],
             choices: &[["Oben zentriert", "Top center"], ["Bildschirmmitte", "Center of screen"]] },
@@ -138,11 +127,11 @@ pub const GROUPS: &[Group] = &[
                 "How long the view is kept after closing. ←/→ to change, type digits, Enter switches the unit."],
             choices: &[["Sekunden", "Seconds"], ["Minuten", "Minutes"]] },
     ] },
-    Group { page: Page::Entry, heading: NO_HEADING, options: &[
+    Group { page: Page::Workspace, heading: ["Eintragsformular", "Entry form"], options: &[
         OptionText { key: ParseTitles, title: ["Angaben im Titel erkennen", "Recognize details in titles"],
             detail: ["Übernimmt beim Verlassen des Titels Datum, Uhrzeit, Typ, Tag und Wiederholung in die passenden Felder.", "Move dates, times, types, tags and repeats into their fields when you leave the title."], choices: &[] },
     ] },
-    Group { page: Page::Calendar, heading: NO_HEADING, options: &[
+    Group { page: Page::Workspace, heading: ["Kalender", "Calendar"], options: &[
         OptionText { key: WeekNumbers, title: ["Kalenderwochen anzeigen", "Show week numbers"],
             detail: ["Zeigt die Wochennummer jeweils am Wochenanfang.", "Show the week number at the beginning of each week."], choices: &[] },
         OptionText { key: Weekends, title: ["Wochenenden hervorheben", "Highlight weekends"],
@@ -150,7 +139,7 @@ pub const GROUPS: &[Group] = &[
         OptionText { key: NowLine, title: ["Aktuelle Uhrzeit markieren", "Show current time"],
             detail: ["Markiert die aktuelle Minute in der heutigen Tageszeile.", "Mark the current minute in today's row."], choices: &[] },
     ] },
-    Group { page: Page::Notebook, heading: NO_HEADING, options: &[
+    Group { page: Page::Workspace, heading: ["Notizblock", "Notebook"], options: &[
         OptionText { key: NoteMode, title: ["Gespeicherte Notizen öffnen", "Open saved notes in"],
             detail: ["Wählt die Ansicht beim Öffnen einer Notiz aus der Liste.", "Choose the view used when opening a note from the list."],
             choices: &[["Leseansicht", "Reader"], ["Editor", "Editor"]] },

@@ -245,11 +245,6 @@ pub enum Context {
     Calendar,
 }
 
-/// Docked at the top, the left shows one part of a day at a time (docs/plan.md, section 7): its entries, or (with
-/// `/Bewertung`) the rating and the day values, or (with `/Aktivitäten`) the activities. Esc goes back to the entries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DockPart { #[default] Entries, Values, Activities }
-
 /// What the window has to do after a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Effect {
@@ -416,8 +411,6 @@ pub struct Form {
     command_selected: usize,
     notepad: Option<notepad::Draft>,
     suspended_notes: Vec<notepad::Draft>,
-    /// Docked: what the left shows of a day (its entries, or with `/Bewertung` / `/Aktivitäten` those instead).
-    pub dock_part: DockPart,
     pub values_page: bool,
     /// How much taller the days are (Strg+wheel), how much wider the hours (Strg+Shift+wheel), and the minute at the
     /// left edge of the hours (Shift+wheel).
@@ -586,7 +579,7 @@ impl Form {
             pick: 0, editor: Editor::default(), menu: None, tried: false, last_saved: None, status: None, flash: None,
             metrics: Metrics::default(), options: None, options_backup: Values::default(), cal_top: repeat::shift(today, -1), cal_offset: 0.0, cal_target: None,
             cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_items: Vec::new(), shown_metrics: Metrics::default(),
-            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), mail_proposals: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), dock_part: DockPart::Entries, values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
+            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), mail_proposals: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
             templates: Default::default(), template: None, fill: None, fill_epoch: 0, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
     }
 
@@ -631,7 +624,6 @@ impl Form {
     /// with changes stays, everything else closes.
     pub fn back_to_start(&mut self) -> Effect {
         self.menu = None;
-        self.dock_part = DockPart::Entries;
         self.applying = None;
         if self.suspended_notes.is_empty() && self.notepad.as_ref().is_some_and(|draft| !draft.dirty()) {
             if let Some(draft) = self.notepad.take() { self.show_day(draft.date); }
@@ -839,13 +831,7 @@ impl Form {
                     CommandAction::Redo => self.run(ActionId::Redo, None),
                     _ => {
                         let rating = action == CommandAction::Rating;
-                        if self.preferences.style == crate::settings::TerminalStyle::Docked {
-                            self.dock_part = if rating { DockPart::Values } else { DockPart::Activities };
-                            // A day's part: from a week … year back to the day.
-                            if self.view != crate::features::View::Day { self.set_view(crate::features::View::Day); }
-                        }
                         if self.day_page() != day_pane::Page::Combined {
-                            self.dock_part = DockPart::Entries;
                             self.values_page = true;
                             self.pane.reset();
                         }
@@ -894,11 +880,6 @@ impl Form {
             Key::PageDown => self.turn_day(true),
             Key::PageUp => self.turn_day(false),
             Key::Escape if self.day_page() == day_pane::Page::Chart => self.turn_day(false),
-            Key::Escape if self.dock_part != DockPart::Entries => {
-                self.dock_part = DockPart::Entries;
-                self.pane.cursor = None;
-                Effect { focus: Some(Pane::Search), ..Effect::default() }
-            }
             Key::Escape => Effect { hide: true, ..Effect::default() },
             _ => Effect::default(),
         }
@@ -1429,14 +1410,8 @@ impl Form {
 
     pub fn notepad(&self) -> Option<&notepad::Draft> { self.notepad.as_ref() }
 
-    /// The notepad takes the window (the search, the day view and the form wait). Docked at the top it has a window
-    /// of its own instead, and the terminal goes on beside it (docs/plan.md, section 7).
-    pub fn notepad_modal(&self) -> bool {
-        self.notepad.is_some() && self.preferences.style != crate::settings::TerminalStyle::Docked
-    }
-
-    /// The notepad is open in a window of its own (docked style).
-    pub fn notepad_apart(&self) -> bool { self.notepad.is_some() && !self.notepad_modal() }
+    /// The notepad takes the window (the search, the day view and the form wait).
+    pub fn notepad_modal(&self) -> bool { self.notepad.is_some() }
 
     pub fn open_notepad(&mut self) -> Effect {
         if !self.preferences.features.notebook && self.notepad.is_none() {
@@ -2389,8 +2364,8 @@ impl Form {
         self.snapshot.as_ref()?.days.get(date)?.iter().find(|entry| entry.id == *id)
     }
 
-    /// Open occurrences on the Nebula desk, in date/time order, using the calendar's entry indices.
-    pub fn nebula_tickets(&self) -> Vec<crate::CalTicket> {
+    /// Open occurrences as on the app's desk, in date/time order, using the calendar's entry indices.
+    pub fn tickets(&self) -> Vec<crate::CalTicket> {
         let Some(snapshot) = &self.snapshot else { return Vec::new() };
         let limit = repeat::shift(self.today, 60);
         let activity_tags = crate::analysis::activity_tags(&snapshot.period);
@@ -2410,11 +2385,17 @@ impl Form {
         candidates.sort_by_key(|&(date, start, ..)| (date, start));
         candidates.into_iter().take(6).map(|(_, _, index, mail, tag)| {
             let item = &self.shown_items[index];
-            let foil = tag.and_then(|tag| crate::nebula::foil(&tag.color));
+            let nebula = self.preferences.look == crate::settings::Look::Nebula;
+            let color = tag.and_then(|tag| calendar::parse_color(&tag.color));
+            // Only Nebula prints on foil; the plate is not even unpacked for the other looks.
+            let foil = tag.filter(|_| nebula).and_then(|tag| crate::nebula::foil(&tag.color));
+            let [r, g, b] = color.unwrap_or_default();
+            let weekday = repeat::weekday_short(self.language)[repeat::weekday_of(item.first) as usize];
             crate::CalTicket {
                 has_tint: foil.is_some(), tint: foil.unwrap_or_default(),
                 index: index as i32, foil: mail.map_or(0, |i| i as i32 + 1),
-                title: item.title.to_uppercase().into(),
+                has_color: color.is_some(), color: slint::Color::from_rgb_u8(r, g, b), weekday: weekday.into(),
+                title: if nebula { item.title.to_uppercase() } else { item.title.clone() }.into(),
                 distance: crate::day_view::preview_distance(item, self.today, self.language).into(),
             }
         }).collect()
@@ -2727,7 +2708,8 @@ impl Form {
 
     pub fn set_view(&mut self, view: crate::features::View) {
         let view = self.preferences.features.available(view);
-        if view != self.view { self.values_page = false; self.pane.reset(); }
+        // The day comes back on the page it was left on.
+        if view != self.view { self.pane.reset(); }
         self.view = view;
         self.status = None;
     }
@@ -2738,6 +2720,20 @@ impl Form {
     /// The views on (F1 → Funktionen), in their order, and the one shown.
     pub fn views(&self) -> (Vec<crate::features::View>, crate::features::View) {
         (self.preferences.features.views_on(), self.preferences.features.available(self.view))
+    }
+
+    /// Whether the switch beside the search is of use: another view has something of what is shown here. On the day's two
+    /// pages that is the page's own part: the entries and notes on the front, the values and activities on the back.
+    /// (Strg+Tab goes through all views on, whatever they show.)
+    pub fn view_switch(&self) -> bool {
+        use crate::features::Module::*;
+        let parts: &[_] = match self.day_page() {
+            day_pane::Page::Entries => &[Entries, Note],
+            day_pane::Page::Chart => &[Rating, Scales, Activities],
+            day_pane::Page::Combined => &[Entries, Note, Rating, Scales, Activities],
+        };
+        let (views, shown) = self.views();
+        views.into_iter().any(|view| view != shown && parts.iter().any(|part| self.preferences.features.has(view, *part)))
     }
 
     /// Back to today (a click on the day view's date, Alt+H).
@@ -3248,8 +3244,7 @@ impl Form {
     /// Where the keyboard is, for the footer and the actions.
     pub fn context(&self) -> Context {
         if self.browse.is_some() { return Context::Calendar; }
-        // The notepad in a window of its own (docked) is not where the terminal's keyboard is.
-        match self.notepad.as_ref().filter(|_| self.notepad_modal()) {
+        match self.notepad.as_ref() {
             Some(draft) if draft.panel == 1 => Context::NotesList,
             Some(draft) if draft.editing => Context::NotesEdit,
             Some(_) => Context::NotesRead,

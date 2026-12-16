@@ -51,12 +51,13 @@ export component DayChart inherits Rectangle {
     in property <int> columns;
     in property <int> selected;
     in property <int> back;
-    in property <int> editable;
     in property <bool> vertical;
     callback choose(int);
     in property <int> low;
     in property <int> high;
     callback point(int, int, bool);
+    // A value (its item) on a day is chosen, without writing.
+    callback pick(int, int);
     property <int> current: root.dates.length - 1 - max(0, root.back);
     property <DialCell> active: root.series[max(0, root.selected)];
     // Keep the plot and activity list in place even with many scales.
@@ -169,9 +170,8 @@ export component DayChart inherits Rectangle {
                     horizontal-alignment: center; vertical-alignment: center;
                     font-size: Theme.small-size; font-weight: parent.chosen ? Theme.heading-weight : Theme.weight-normal;
                     TouchArea {
-                        enabled: root.back >= 0 && root.dates.length - 1 - i <= root.editable;
                         mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.point(root.dates.length - 1 - i, 0, false); }
+                        clicked => { root.pick(root.active.item, root.dates.length - 1 - i); }
                     }
                 }
             }
@@ -189,12 +189,25 @@ export component DayChart inherits Rectangle {
                 property <int> value: clamp(root.low + round((root.vertical ? self.fx : 1 - self.fy)
                     * (root.high - root.low)), root.active.low, root.active.high);
                 property <float> fraction: (self.value - root.low) / max(1, root.high - root.low);
-                property <bool> allowed: root.back >= 0 && self.back <= root.editable;
-                enabled: root.back >= 0;
-                mouse-cursor: self.allowed ? MouseCursor.crosshair : MouseCursor.default;
-                clicked => { if self.allowed { root.point(self.back, self.value, true); } }
+                // The first click chooses the day, the next ones set the value.
+                property <bool> writes: root.back >= 0;
+                mouse-cursor: self.writes ? MouseCursor.crosshair : MouseCursor.pointer;
+                clicked => { if self.writes { root.point(self.back, self.value, true); } else { root.pick(root.active.item, self.back); } }
             }
-            if aim.has-hover && aim.allowed: Rectangle {
+            // Every point can be taken with the mouse: its value and its day are then chosen.
+            for dial in root.series: Rectangle {
+                width: 0px; height: 0px; x: 0px; y: 0px;
+                for value[i] in dial.history: TouchArea {
+                    property <float> along: i / (root.dates.length - 1);
+                    visible: value >= 0 && !(dial.selected && i == root.current && root.back >= 0);
+                    width: Theme.chart-point-grip; height: self.width;
+                    x: (root.vertical ? value : self.along) * plot.width - self.width / 2;
+                    y: (root.vertical ? self.along : 1 - value) * plot.height - self.height / 2;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.pick(dial.item, root.dates.length - 1 - i); }
+                }
+            }
+            if aim.has-hover && aim.writes: Rectangle {
                 x: root.vertical ? aim.fraction * plot.width : 0px; y: root.vertical ? 0px : (1 - aim.fraction) * plot.height;
                 width: root.vertical ? Theme.border-width : plot.width; height: root.vertical ? plot.height : Theme.border-width;
                 background: root.active.color;

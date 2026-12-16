@@ -48,8 +48,7 @@ export component BoardView inherits Rectangle {
     focus := FocusScope { }
     // One above the other (the window is vertical, or narrow): a note opens above the board, not beside it.
     in property <bool> vertical;
-    // Room kept free at the right of the top line (× of a window apart).
-    in property <length> end-space;
+
     property <bool> stacked: root.vertical || root.width < Theme.calendar-width;
     property <length> toolbar-height: Theme.nebula && BoardUi.editor == 0 ? Theme.row-height : Theme.line-height;
     property <length> header:root.toolbar-height + (root.stacked && BoardUi.editor==2 ? Theme.row-height : 0px);
@@ -68,14 +67,13 @@ export component BoardView inherits Rectangle {
     clipboard := TextInput {width:0px;height:0px;}
     property <int> copy-request: BoardUi.copy-request;
     changed copy-request => {clipboard.text=BoardUi.copy-value;clipboard.select-all();clipboard.copy();clipboard.text="";}
-    // In a window apart its top line moves the window where nothing else takes the mouse.
-    if root.end-space > 0px: WindowMoveArea { x:0px; y:0px; width:root.width; height:root.toolbar-height; }
+
     if Theme.nebula: Rectangle {
         y: 0px; height: root.toolbar-height; background: Theme.nebula-paper;
         Rectangle { y: parent.height - self.height; height: Theme.focus-ring; background: Theme.nebula-prompt; }
     }
     HorizontalLayout {
-        x:Theme.gap; y:0px; height:root.toolbar-height;width:parent.width - 2*Theme.gap - root.end-space;alignment:start;spacing:Theme.gap;
+        x:Theme.gap; y:0px; height:root.toolbar-height;width:parent.width - 2*Theme.gap;alignment:start;spacing:Theme.gap;
         HeadIcon {y:(root.toolbar-height - self.height)/2;icon:BoardUi.head-back-icon;invoke=>{BoardUi.command("back");}}
         if Theme.nebula: Text { text:"[journal@~]$ ./board.sh";font-family:Theme.write-font;font-size:Theme.small-size;font-weight:Theme.heading-weight;color:Theme.nebula-prompt;vertical-alignment:center; }
         Text {text:BoardUi.heading;font-family:Theme.hand-font;font-size:Theme.form-size;font-weight:Theme.title-weight;color:Theme.nebula ? Theme.nebula-ink : Theme.strong;vertical-alignment:center;}
@@ -92,7 +90,7 @@ export component BoardView inherits Rectangle {
         }
     }
     ink-tools := InkTools {
-        visible:BoardUi.editor==2;x:root.stacked ? Theme.gap : root.width - self.width - Theme.gap - root.end-space;
+        visible:BoardUi.editor==2;x:root.stacked ? Theme.gap : root.width - self.width - Theme.gap;
         y:root.stacked ? Theme.line-height : (Theme.line-height - self.height)/2;
     }
     pane := Rectangle {

@@ -85,14 +85,8 @@ pub enum Orientation { #[default] Auto, Horizontal, Vertical }
 #[serde(rename_all = "kebab-case")]
 pub enum DisplayLanguage { #[default] Journal, German, English }
 
-/// How the terminal opens: as a window (centred or near the top), or docked at the top edge of the screen, at its own
-/// place there (`dock_slot`).
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum TerminalStyle { #[default] Window, Docked }
-
 /// How the terminal looks as a window (F1 → Aussehen): after Raycast, or the Journal app's journal look on lavender
-/// paper, light or at night. Docked it always looks as Raycast (`Theme.look`, theme.slint).
+/// paper, light or at night (`Theme.look`, theme.slint).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Look { #[default] Raycast, Journal, JournalNight, Nebula }
@@ -104,9 +98,7 @@ impl Look {
 impl Choices for StartView { const ORDER: &'static [Self] = &[StartView::Day, StartView::Entry]; }
 impl Choices for Orientation { const ORDER: &'static [Self] = &[Orientation::Auto, Orientation::Horizontal, Orientation::Vertical]; }
 impl Choices for DisplayLanguage { const ORDER: &'static [Self] = &[DisplayLanguage::Journal, DisplayLanguage::German, DisplayLanguage::English]; }
-impl Choices for TerminalStyle { const ORDER: &'static [Self] = &[TerminalStyle::Window, TerminalStyle::Docked]; }
 impl Choices for Look { const ORDER: &'static [Self] = &Look::ALL; }
-impl Choices for crate::infobar::Slot { const ORDER: &'static [Self] = &crate::infobar::Slot::ALL; }
 impl Choices for crate::drive::schedule::Moment { const ORDER: &'static [Self] = &crate::drive::schedule::MOMENTS; }
 
 pub const NEBULA_DEFAULT_COLOR: [u8; 3] = [0xa6, 0x6c, 0xf0];
@@ -147,16 +139,12 @@ pub struct Preferences {
     /// F1 → Synchronisierung: when this device syncs with Google Drive by itself, and how often (`interval`).
     pub sync_moment: crate::drive::schedule::Moment,
     pub sync_minutes: u32,
-    /// F1 → Info-Leiste: the bar at the top edge of the screen and what it shows.
-    pub info_bar: crate::infobar::Prefs,
-    /// F1 → Allgemein: the terminal as a window or docked at the top edge, and where there.
-    pub style: TerminalStyle,
-    pub dock_slot: crate::infobar::Slot,
     /// F1 → Allgemein → Aussehen: the window's design.
     pub look: Look,
     pub nebula_color: Option<[u8; 3]>,
-    /// Nebula: the tickets of the next events above the calendar.
-    pub nebula_tickets: bool,
+    /// The tickets of the next events above the calendar, in every look (the key is from when only Nebula had them).
+    #[serde(rename = "nebula-tickets")]
+    pub tickets: bool,
 }
 
 impl Default for Preferences {
@@ -167,8 +155,7 @@ impl Default for Preferences {
             notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto, day_pages: false, day_animation: true,
             features: crate::features::Features::default(), features_set: false,
             sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
-            info_bar: crate::infobar::Prefs::default(), style: TerminalStyle::Window, dock_slot: crate::infobar::Slot::Center,
-            look: Look::Raycast, nebula_color: None, nebula_tickets: true }
+            look: Look::Raycast, nebula_color: None, tickets: true }
     }
 }
 
@@ -205,11 +192,6 @@ impl Preferences {
         Some(())
     }
 
-    /// The design the terminal is drawn in now (`Theme.look`): its own as a window, Raycast's docked.
-    pub fn effective_look(&self) -> Look {
-        if self.style == TerminalStyle::Docked { Look::Raycast } else { self.look }
-    }
-
     pub fn effective_language(&self, journal: Language) -> Language {
         match self.language { DisplayLanguage::Journal => journal, DisplayLanguage::German => Language::De, DisplayLanguage::English => Language::En }
     }
@@ -221,12 +203,10 @@ impl Preferences {
         use {Field::*, PreferenceKey as K};
         Some(match key {
             // F1 → Allgemein
-            K::TerminalStyle => Choice(&mut self.style),
-            K::DockSlot => Choice(&mut self.dock_slot),
             K::WindowPosition => Switch(&mut self.center_window),
             K::Look => Choice(&mut self.look),
             K::NebulaColor => Text { id: NEBULA_COLOR_ROW, show: Self::nebula_hex, take: Self::set_nebula_color, invalid: copy::NEBULA_COLOR_ERROR, color: true },
-            K::Tickets => Switch(&mut self.nebula_tickets),
+            K::Tickets => Switch(&mut self.tickets),
             K::Language => Choice(&mut self.language),
             K::Orientation => Choice(&mut self.orientation),
             K::DayPages => Switch(&mut self.day_pages),
@@ -237,17 +217,16 @@ impl Preferences {
             K::Reopen => Switch(&mut self.reopen_stay),
             K::ReopenAfter => Amount { value: &mut self.reopen_after, bounds: 1..=999, unit: Some(K::ReopenUnit) },
             K::ReopenUnit => Switch(&mut self.reopen_minutes),
-            // F1 → Eintragsformular, Kalender, Notizblock
+            // F1 → Arbeitsfläche
             K::ParseTitles => Switch(&mut self.parse_titles),
             K::WeekNumbers => Switch(&mut self.week_numbers),
             K::Weekends => Switch(&mut self.weekends),
             K::NowLine => Switch(&mut self.now_line),
             K::NoteMode => Switch(&mut self.edit_notes),
-            // Rows of their own pages: F1 → Info-Leiste (infobar.rs), F1 → Synchronisierung (drive_settings.rs)
-            K::InfoNowSlot => Choice(&mut self.info_bar.now_slot),
+            // Rows of their own pages: F1 → Synchronisierung (drive_settings.rs)
             K::SyncMoment => Choice(&mut self.sync_moment),
             K::SyncMinutes => Amount { value: &mut self.sync_minutes, bounds: MIN_MINUTES..=MAX_MINUTES, unit: None },
-            // The switches of F1 → Funktionen and Info-Leiste go by their row's id (`change_feature`).
+            // The switches of F1 → Funktionen go by their row's id (`change_feature`).
             K::None | K::Feature => return None,
         })
     }
@@ -259,10 +238,7 @@ impl Preferences {
             // How long it stays only matters while it stays at all.
             K::ReopenAfter | K::ReopenUnit => self.reopen_stay,
             K::DayAnimation => self.day_pages,
-            // Where it docks only while it docks; the window's position and look only as a window.
-            K::DockSlot => self.style == TerminalStyle::Docked,
-            K::WindowPosition | K::Look => self.style != TerminalStyle::Docked,
-            K::NebulaColor | K::Tickets => self.effective_look() == Look::Nebula,
+            K::NebulaColor => self.look == Look::Nebula,
             _ => true,
         }
     }
@@ -368,8 +344,8 @@ pub fn write_json(path: &Path, values: &impl Serialize) -> io::Result<()> {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Page { #[default] General, Keyboard, Entry, Calendar, Notebook, Features, InfoBar, Activities, Values, Sync, Mail }
-const PAGES: [Page; 11] = [Page::General, Page::Keyboard, Page::Entry, Page::Calendar, Page::Notebook, Page::Features, Page::InfoBar, Page::Activities, Page::Values, Page::Sync, Page::Mail];
+pub enum Page { #[default] General, Keyboard, Workspace, Features, Activities, Values, Sync, Mail }
+const PAGES: [Page; 8] = [Page::General, Page::Keyboard, Page::Workspace, Page::Features, Page::Activities, Page::Values, Page::Sync, Page::Mail];
 
 impl Page {
     /// The page of the period data it shows (its own panel instead of options).
@@ -442,7 +418,6 @@ pub fn rows(location: &Location, prefs: &Preferences, bindings: &shortcuts::Bind
         }
     }
     if location.page == Page::Features || searching { rows.extend(feature_rows(&prefs.features, language, &query)); }
-    if location.page == Page::InfoBar || searching { rows.extend(crate::infobar::rows(&prefs.info_bar, bindings, language, &query)); }
     if location.page == Page::Keyboard || searching {
         rows.extend(shortcuts::rows(bindings, language, &location.query).into_iter().map(|row| SettingsRow {
             starts_group: !row.heading.is_empty(), heading: row.heading.into(), id: row.id.into(),
@@ -591,9 +566,8 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    /// The options of F1 → Info-Leiste and Synchronisierung, whose rows those pages make (with their choices' count).
-    const ELSEWHERE: [(PreferenceKey, usize); 3] = [
-        (PreferenceKey::InfoNowSlot, crate::infobar::SLOTS.len()),
+    /// The options of F1 → Synchronisierung, whose rows that page makes (with their choices' count).
+    const ELSEWHERE: [(PreferenceKey, usize); 2] = [
         (PreferenceKey::SyncMoment, crate::texts::sync::MOMENTS.len()),
         (PreferenceKey::SyncMinutes, 0),
     ];
@@ -661,8 +635,18 @@ mod tests {
         assert_eq!(found[look + 1], PreferenceKey::NebulaColor);
         let color = rows(&general, &prefs, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::NebulaColor).unwrap();
         assert_eq!((color.control, color.id.as_str(), color.value.as_str()), (RowControl::Text, NEBULA_COLOR_ROW, "#A66CF0"));
-        prefs.style = TerminalStyle::Docked;
-        assert!(!keys(&prefs).contains(&PreferenceKey::NebulaColor), "Docked, it looks as Raycast.");
+        prefs.look = Look::Journal;
+        assert!(!keys(&prefs).contains(&PreferenceKey::NebulaColor), "Only with Nebula's look.");
+    }
+
+    #[test]
+    fn the_form_calendar_and_notebook_share_a_page() {
+        let found = rows(&Location { page: Page::Workspace, query: String::new() }, &Preferences::default(), &shortcuts::Bindings::default(), Language::De);
+        let headings: Vec<_> = found.iter().filter(|row| row.starts_group).map(|row| row.heading.as_str()).collect();
+        assert_eq!(headings, ["Eintragsformular", "Kalender", "Notizblock"]);
+        assert_eq!(found.len(), 5);
+        // A page's place in the sidebar is its number.
+        assert!(PAGES.iter().enumerate().all(|(at, page)| *page as usize == at));
     }
 
     #[test]
@@ -672,7 +656,7 @@ mod tests {
         let language = found("Anzeigesprache");
         assert_eq!((language.len(), language[0].heading.as_str()), (1, "Allgemein · Darstellung"));
         let titles = found("Angaben Titel erkennen");
-        assert_eq!((titles[0].preference, titles[0].heading.as_str()), (PreferenceKey::ParseTitles, "Eintragsformular"));
+        assert_eq!((titles[0].preference, titles[0].heading.as_str()), (PreferenceKey::ParseTitles, "Arbeitsfläche · Eintragsformular"));
         let week = found("Woche Notiz");
         let first = week.iter().find(|row| row.id.starts_with("feature:week")).unwrap();
         assert_eq!((first.starts_group, first.heading.as_str()), (true, "Funktionen · Woche"));
@@ -683,17 +667,19 @@ mod tests {
     }
 
     #[test]
-    fn the_nebula_tickets_can_be_switched_off() {
+    fn the_tickets_can_be_switched_off_in_every_look() {
         let location = Location { page: Page::General, query: String::new() };
         let mut prefs = Preferences::default();
         let bindings = shortcuts::Bindings::default();
-        assert!(!rows(&location, &prefs, &bindings, Language::De).iter().any(|row| row.preference == PreferenceKey::Tickets), "Only in Nebula.");
-        prefs.look = Look::Nebula;
-        let shown = rows(&location, &prefs, &bindings, Language::De);
-        let at = shown.iter().position(|row| row.preference == PreferenceKey::Tickets).unwrap();
-        assert_eq!(shown[at - 1].id, NEBULA_COLOR_ROW, "Beside the Nebula colour.");
-        assert_eq!((shown[at].control, shown[at].index), (RowControl::Toggle, 1));
-        assert!(prefs.change(PreferenceKey::Tickets, 0).is_some() && !prefs.nebula_tickets);
+        for look in [Look::Raycast, Look::Journal, Look::JournalNight, Look::Nebula] {
+            prefs.look = look;
+            let shown = rows(&location, &prefs, &bindings, Language::De);
+            let ticket = shown.iter().find(|row| row.preference == PreferenceKey::Tickets).expect("In every look.");
+            assert_eq!((ticket.control, ticket.index), (RowControl::Toggle, 1));
+        }
+        assert!(prefs.change(PreferenceKey::Tickets, 0).is_some() && !prefs.tickets);
+        let kept = serde_json::to_value(prefs).unwrap();
+        assert_eq!(kept["nebula-tickets"], false, "Older settings keep their choice.");
         let found = rows(&Location { page: Page::Keyboard, query: "Tickets".into() }, &prefs, &bindings, Language::De);
         assert!(found.iter().any(|row| row.preference == PreferenceKey::Tickets && row.starts_group && row.index == 0));
     }
@@ -736,16 +722,12 @@ mod tests {
     }
 
     #[test]
-    fn the_look_is_the_windows_own_and_raycasts_docked() {
-        let mut prefs = Preferences { look: Look::JournalNight, ..Default::default() };
-        assert_eq!(prefs.effective_look(), Look::JournalNight);
+    fn the_look_is_chosen_and_kept_by_name() {
+        let prefs = Preferences { look: Look::JournalNight, ..Default::default() };
         let general = Location::default();
         let bindings = shortcuts::Bindings::default();
         let look = |prefs: &Preferences| rows(&general, prefs, &bindings, Language::De).into_iter().find(|row| row.preference == PreferenceKey::Look);
         assert_eq!(look(&prefs).map(|row| row.value.to_string()).as_deref(), Some("Journal (Nacht)"));
-        prefs.style = TerminalStyle::Docked;
-        assert_eq!(prefs.effective_look(), Look::Raycast, "Docked: always Raycast.");
-        assert!(look(&prefs).is_none(), "Docked, the look is not offered.");
         // Kept in the profile by name.
         let json = serde_json::to_string(&Preferences { look: Look::Journal, ..Default::default() }).unwrap();
         assert!(json.contains(r#""look":"journal""#));
@@ -832,16 +814,16 @@ mod tests {
     fn back_and_forward_restore_search_and_a_new_visit_discards_the_forward_branch() {
         let mut nav = Navigation::default();
         nav.search("montag");
-        nav.visit(Page::Calendar as i32);
+        nav.visit(Page::Workspace as i32);
         nav.visit(Page::Keyboard as i32);
         nav.travel(false);
-        assert_eq!(nav.location().page, Page::Calendar);
+        assert_eq!(nav.location().page, Page::Workspace);
         nav.travel(false);
         assert_eq!(nav.location().query, "montag");
         nav.travel(true);
-        nav.visit(Page::Notebook as i32);
+        nav.visit(Page::Features as i32);
         assert!(!nav.forward());
-        assert_eq!(nav.location().page, Page::Notebook);
+        assert_eq!(nav.location().page, Page::Features);
     }
 
     #[test]

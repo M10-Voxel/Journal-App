@@ -1,5 +1,5 @@
-// The designs of J-TerminaL (`look`, F1 → Allgemein → Aussehen; only the terminal as a window takes another, docked
-// and the other windows stay with the first):
+// The designs of J-TerminaL (look, F1 → Allgemein → Aussehen; only the terminal takes another,
+// the other windows stay with the first):
 //
 //   0 Raycast   a calm neutral surface (slightly see-through over a strong blur when Windows offers it), grey selections
 //               instead of coloured ones, borderless large inputs, a slim footer with key caps and the actions behind
@@ -63,10 +63,32 @@ export global Theme {
     out property <color> nebula-footer-hover: nebula-custom-color ? nebula-paper.mix(nebula-primary, 0.65) : #bdaacc;
     out property <color> nebula-footer-error: #861c37;
     out property <color> nebula-footer-success: #145844;
-    out property <length> ticket-height: 34px;
+    out property <length> nebula-title-size: 24px;
+    // ── The tickets above the calendar, after the app's desk: marbled foil in Nebula (nebula-ticket.css), a plain card
+    //    with the kind's colour at its left in Raycast (classic-desk.css), a sticker on tinted paper in the journal looks
+    //    (journal-desk.css). Set by the program: whether they are shown; without them the calendar's head is flat. ──
+    in-out property <bool> tickets: true;
+    out property <length> ticket-height: size(34px, 32px);   // a sticker's edge and shadow lie outside it
     out property <length> ticket-width: 128px;
-    out property <length> ticket-meta-size: 9px;
-    out property <length> ticket-title-size: 11px;
+    out property <length> ticket-gap: size(gap, 12px);
+    out property <length> ticket-meta-size: nebula ? 9px : 10px;
+    out property <length> ticket-title-size: size(11px, 11.5px);
+    out property <int> ticket-title-weight: nebula || journal ? 700 : weight-semibold;
+    out property <string> ticket-meta-font: nebula ? write-font : hand-font;
+    out property <length> ticket-radius: size(6px, 9px);
+    out property <length> ticket-inset: size(11px, 9px);
+    out property <length> ticket-edge: 3px;
+    out property <color> ticket-ink: nebula ? nebula-ink : pick(strong, #2b2140, #2b2140);
+    out property <color> ticket-meta-ink: nebula ? nebula-ink : pick(muted, #2b2140cc, #2b2140cc);
+    out property <color> ticket-ground: pick(#ffffff0a, #ffffff, #f1ecfb);
+    out property <color> ticket-ground-hover: pick(#ffffff17, #ffffff, #f1ecfb);
+    out property <float> ticket-tint: 0.34;                   // how much of the kind's colour is in a sticker's paper
+    out property <float> ticket-tint-hover: 0.55;
+    out property <color> ticket-event: pick(now, pink, pink);
+    out property <color> ticket-delivery: pick(priority, #f2b386, #f2b386);
+    out property <color> ticket-payment: pick(success, mint, mint);
+    out property <color> ticket-appointment: pick(event, #9b84e0, #9b84e0);
+    out property <length> ticket-mark-size: size(20px, 22px); // the weekday at the right: in the journal looks a round sticker
     out property <string> display-font: nebula ? "Instrument Serif" : hand-font;
     // A colour in each design: Raycast, Journal, Journal at night.
     pure function pick(raycast: color, paper: color, night: color) -> color {
@@ -363,48 +385,8 @@ export global Theme {
     out property <length> gap-field-padding: 8px;
     out property <length> gap-field-height: 32px;
     out property <length> gap-field-radius: nebula ? 0px : 6px;
-    // The actions (Strg+K) in the docked terminal: smaller text, icons, lines and keys.
-    out property <length> menu-small-width: 250px;
-    out property <length> menu-small-text: 11.5px;
-    out property <length> menu-small-value: 10.5px;
-    out property <length> menu-small-icon: 13px;
-    out property <length> menu-small-row-height: 26px;
-    out property <length> menu-small-section-height: 22px;
-    out property <length> menu-small-search-height: 30px;
-    out property <length> keycap-small-height: 15px;
-    out property <length> keycap-small-size: 9.5px;
-    // The terminal docked at the top edge (F1 → Terminal-Stil): a smaller variant, the day view beside the calendar.
-    out property <length> dock-width: 880px;
-    out property <length> dock-form-width: 340px;
-    out property <length> dock-height: 400px;
-    // Docked, the notepad, the board and the analysis open in a window of their own (× in their top line).
-    out property <length> apart-width: 920px;
-    out property <length> apart-height: 600px;
-    out property <length> apart-gap: 12px;               // between the docked terminal and the window under it
-    // The info bar docked at the top edge of the screen (infobar.slint).
-    out property <length> infobar-height: 176px;            // the panel "Jetzt"
-    out property <length> infobar-now-width: 196px;         // the time, the date and the computer
-    out property <length> infobar-values-width: 196px;
-    out property <length> infobar-margin: 12px;             // a panel (or the docked terminal) at the left or right from the screen's side
-    out property <length> infobar-panel-gap: 10px;          // between things at the edge sharing a place
-    out property <length> infobar-list-padding: 10px;
-    out property <length> infobar-label-width: 64px;        // a day value's name
-    out property <length> infobar-system-label-width: 34px; // CPU, RAM, Akku
-    out property <length> infobar-value-width: 40px;
-    out property <length> infobar-meter-row: 18px;
-    out property <length> infobar-meter-gap: 5px;
-    out property <length> infobar-meter-height: 4px;
-    out property <length> infobar-dot: 7px;
     // The ring around the entry chosen while going through the calendar, this far outside it.
     out property <length> cal-pick-gap: 1px;
-    out property <length> infobar-min-width: 240px;
-    out property <length> infobar-radius: nebula ? 0px : 8px;     // Windows 11 rounds its corners this much; the top ones lie above the screen
-    out property <length> infobar-padding: 10px;   // the bar around its tiles
-    out property <length> infobar-gap: 8px;        // between tiles
-    out property <length> infobar-tile-radius: nebula ? 0px : 8px;
-    out property <length> infobar-line-gap: 2px;
-    out property <length> infobar-clock-size: 34px;
-    out property <duration> infobar-slide: 140ms;  // coming out of the edge
     out property <length> keycap-height: 18px;
     out property <length> keycap-min-width: 18px;
     out property <length> keycap-radius: nebula ? 0px : size(4px, 5px);
@@ -416,6 +398,7 @@ export global Theme {
     // ── The settings window ──
     out property <string> settings-font: "Segoe UI";
     out property <int> settings-label-weight: 600;
+    out property <length> chart-point-grip: 14px;             // how near the mouse takes hold of a point
     out property <color> settings-background: #202020;
     out property <color> settings-caption: #292929;
     out property <color> settings-frame: #454545;
@@ -740,11 +723,12 @@ export global Theme {
     out property <length> side-description-height: 130px;
 
     // ── The calendar: days one under another, the 24 hours left to right, long entries in lanes at the side.
-    //    The same surface as the rest; its head as high as the top line, so one line runs under both. ──
+    //    The same surface as the rest; with tickets its head is as high as the top line, so one line runs under both,
+    //    without them it only holds the month and the hours in one flat line. ──
     out property <color> cal-background: nebula ? #0c0c0e : transparent;
     out property <length> cal-pad: 6px;
-    out property <length> cal-head-height: Theme.line-height;
-    out property <length> cal-head-ticks-height: 18px;
+    out property <length> cal-head-height: tickets ? Theme.line-height : 28px;
+    out property <length> cal-head-ticks-height: tickets ? 18px : cal-head-height;
     out property <int> cal-lanes: 3;
     out property <length> cal-lane-width: 20px;
     out property <length> cal-lane-core: 3px;
@@ -769,7 +753,7 @@ export global Theme {
     out property <length> cal-date-size: 12px;
     out property <length> cal-week-size: 10px;
     out property <length> cal-month-size: 13px;
-    out property <length> cal-head-title-size: nebula ? 24px : size(15px, 17px);
+    out property <length> cal-head-title-size: tickets ? (nebula ? nebula-title-size : size(15px, 17px)) : nebula ? 17px : size(13px, 14px);
     out property <length> cal-text-inset: 6px;
     out property <length> cal-text-tail: 2px;
     out property <length> cal-title-top: 2px;

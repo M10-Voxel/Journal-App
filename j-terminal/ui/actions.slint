@@ -21,8 +21,6 @@ component PopoverSearch inherits Rectangle {
     in property <bool> sideways;
     // Above the list (the compact card): the dividing line below it.
     in property <bool> on-top;
-    // The smaller card (the docked terminal): smaller text and icon.
-    in property <bool> small;
     callback edited(string);
     callback hand-on(string, int);
     pure function mods(shift: bool, control: bool, alt: bool) -> int { return (shift ? 1 : 0) + (control ? 2 : 0) + (alt ? 4 : 0); }
@@ -32,20 +30,20 @@ component PopoverSearch inherits Rectangle {
     Rectangle { y: root.on-top ? parent.height - Theme.border-width : 0px; height: Theme.border-width; background: Theme.popup-divider; }
     Image {
         x: Theme.popover-inset + Theme.popover-padding;
-        y: (parent.height - self.height) / 2; width: root.small ? Theme.menu-small-icon : Theme.label-icon-size; height: self.width;
+        y: (parent.height - self.height) / 2; width: Theme.label-icon-size; height: self.width;
         source: JournalIcons.search-icon; colorize: Theme.popup-muted;
     }
     TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
     if input.text == "": Text {
         x: input.x; width: input.width; height: parent.height;
-        text: root.placeholder; color: Theme.popup-placeholder; font-size: root.small ? Theme.menu-small-text : Theme.row-size; vertical-alignment: center;
+        text: root.placeholder; color: Theme.popup-placeholder; font-size: Theme.row-size; vertical-alignment: center;
     }
     input := TextInput {
-        x: Theme.popover-inset + Theme.popover-padding + (root.small ? Theme.menu-small-icon : Theme.label-icon-size) + Theme.gap;
+        x: Theme.popover-inset + Theme.popover-padding + Theme.label-icon-size + Theme.gap;
         width: parent.width - self.x - Theme.popover-inset; height: parent.height;
         accessible-label: root.placeholder;
         text: root.initial; single-line: true; vertical-alignment: center;
-        color: Theme.popup-strong; font-size: root.small ? Theme.menu-small-text : Theme.row-size;
+        color: Theme.popup-strong; font-size: Theme.row-size;
         selection-background-color: Theme.selection; selection-foreground-color: Theme.popup-strong;
         init => { if root.visible { self.focus(); } }
         edited => { root.edited(self.text); }
@@ -121,15 +119,13 @@ export component ActionPopover inherits Rectangle {
 
     // Opened by a right click: smaller lines, the search on top, no keys.
     in property <bool> compact;
-    // The smaller card of the docked terminal: everything smaller, the keys too.
-    in property <bool> small;
-    private property <length> line-height: root.compact ? Theme.compact-row-height : root.small ? Theme.menu-small-row-height : Theme.side-row-height;
-    private property <length> search-height: root.compact ? Theme.compact-search-height : root.small ? Theme.menu-small-search-height : Theme.popover-search-height;
-    private property <length> text-size: root.small ? Theme.menu-small-text : Theme.row-size;
-    private property <length> value-size: root.small ? Theme.menu-small-value : Theme.small-size;
-    private property <length> head-size: root.small ? Theme.menu-small-value : Theme.section-size;
-    private property <length> head-height: root.small ? Theme.menu-small-section-height : Theme.section-height;
-    private property <length> icon-size: root.small ? Theme.menu-small-icon : Theme.label-icon-size;
+    private property <length> line-height: root.compact ? Theme.compact-row-height : Theme.side-row-height;
+    private property <length> search-height: root.compact ? Theme.compact-search-height : Theme.popover-search-height;
+    private property <length> text-size: Theme.row-size;
+    private property <length> value-size: Theme.small-size;
+    private property <length> head-size: Theme.section-size;
+    private property <length> head-height: Theme.section-height;
+    private property <length> icon-size: Theme.label-icon-size;
     in property <bool> menu-can-back;
     in property <int> search-reset;
     changed search-reset => { search.reset(); if root.searching { search.grab(); } }
@@ -236,7 +232,7 @@ export component ActionPopover inherits Rectangle {
                                 overflow: elide; max-width: Theme.side-value-width;
                             }
                             if row.on && row.value == "": Rectangle { width: Theme.tag-dot - 2px; height: self.width; y: (parent.height - self.height) / 2; border-radius: self.width / 2; background: Theme.popup-strong; }
-                            if !root.compact: KeyCaps { caps: row.caps; lit: i == root.menu-pick; small: root.small; }
+                            if !root.compact: KeyCaps { caps: row.caps; lit: i == root.menu-pick; }
                         }
                         menu-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.menu-choose(i); } }
                     }
@@ -412,7 +408,6 @@ export component ActionPopover inherits Rectangle {
     // The search: of the actions, or of the tags and icons. One field that stays (and keeps the keyboard) while
     // the card goes from the actions into a picker and back; it starts empty each time. On top in the compact card.
     search := PopoverSearch {
-            small: root.small;
         x: 0px; width: root.width; y: root.compact ? 0px : root.height - self.height;
         visible: root.searching; on-top: root.compact;
         height: root.searching ? root.search-height : 0px;
