@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_CORE: 65b951866d65e3cd31b3ea3523de35693bbfda89
+  RELEASE_CORE: 56b0909b4d1655127141cafdaf86d02d254cb7f6
 jobs:
   package:
     if: github.ref == 'refs/heads/J-TerminaL' || github.event_name == 'push'
