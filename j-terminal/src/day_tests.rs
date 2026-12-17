@@ -125,7 +125,7 @@ fn the_panel_at_the_left_sets_tag_time_reminder_icon_description_and_plans_on_a_
     let side = t.side().unwrap();
     assert_eq!((side.kind, side.title.as_str()), (0, "Bericht"));
     let labels: Vec<_> = side.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["Status", "Typ", "Wichtig", "Tag", "Uhrzeit", "Erinnerung", "Symbol", "Beschreibung", "Auf morgen", "Planen", "Löschen"]);
+    assert_eq!(labels, ["Status", "Typ", "Wichtig", "Tag", "Erinnerung", "Symbol", "Beschreibung", "Uhrzeit", "Auf morgen", "Planen", "Löschen"]);
     // The tag: Enter on its line, ↓ to "Arbeit", Enter.
     for _ in 0..3 { t.press(K::Down); }
     t.press(K::Enter);
@@ -182,6 +182,106 @@ fn the_panel_at_the_left_sets_tag_time_reminder_icon_description_and_plans_on_a_
     t.press(K::Enter);
     assert_eq!(t.day("2026-11-21").entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["Bericht"]);
     assert!(t.pane.side.is_none());
+}
+
+#[test]
+fn the_clock_takes_a_moment_or_with_tab_a_span() {
+    let mut t = t();
+    t.alt('e'); t.typed("Zahnarzt"); t.press(K::Escape);
+    t.select("Zahnarzt");
+    let times = |t: &T| { let entry = t.day("2026-11-19").entries[0].clone(); (entry.time, entry.end) };
+    let type_time = |t: &mut T, text: &str| for c in text.chars() { t.press(K::Char(c)); };
+    // Only the moment: typed and taken, no end.
+    t.alt('u');
+    type_time(&mut t, "1430");
+    let side = t.side().unwrap();
+    assert_eq!((side.clock_end, side.confirm.as_str()), ((String::new(), String::new(), false), "Übernehmen"));
+    t.press(K::Enter);
+    assert_eq!(times(&t), (Some("14:30".into()), None));
+    // Tab: an end, an hour later until it is typed.
+    t.alt('u');
+    t.press(K::Tab);
+    let side = t.side().unwrap();
+    assert_eq!((side.clock_end, side.confirm.as_str()), (("15".into(), "30".into(), true), "Übernehmen · 1 Std."));
+    type_time(&mut t, "1545");
+    assert_eq!(t.side().unwrap().confirm, "Übernehmen · 1 Std. 15 Min.");
+    t.press(K::Enter);
+    assert_eq!(times(&t), (Some("14:30".into()), Some("15:45".into())));
+    // "16-1730" in one go; the start takes the end along, the end never goes before the start.
+    t.alt('u');
+    type_time(&mut t, "16");
+    assert_eq!(t.side().unwrap().clock_end.0, "17");
+    type_time(&mut t, "-1730");
+    t.press(K::Left);
+    for _ in 0..3 { t.press(K::Down); }
+    assert_eq!(t.side().unwrap().clock_end, ("16".into(), "30".into(), true), "Stops after the start.");
+    // Over midnight it ends on the next day.
+    type_time(&mut t, "0100");
+    assert_eq!(t.side().unwrap().confirm, "Übernehmen · 9 Std. (+1 Tag)");
+    t.press(K::Enter);
+    assert_eq!(times(&t), (Some("16:00".into()), Some("25:00".into())));
+    // Entf on the end leaves the moment; on the start the time goes.
+    t.alt('u');
+    t.press(K::Tab);
+    t.press(K::Delete);
+    assert!(t.side().unwrap().clock_end.0.is_empty());
+    t.press(K::Enter);
+    assert_eq!(times(&t), (Some("16:00".into()), None));
+    // With the mouse: a click on the place of the end, the wheel over it.
+    t.alt('u');
+    t.with(|pane, cx| pane.clock_part(cx, true, false));
+    t.with(|pane, cx| pane.clock_wheel(cx, true, true, 3));
+    assert_eq!(t.side().unwrap().clock_end, ("17".into(), "15".into(), true));
+    t.press(K::Tab);
+    t.press(K::Delete);
+    assert_eq!(times(&t), (None, None));
+}
+
+#[test]
+fn a_moved_event_goes_back_a_day_or_straight_to_the_day_shown() {
+    let mut t = t();
+    let ctrl = Mods { shift: true, ctrl: true, alt: true };
+    let places = |t: &T| ["2026-11-19", "2026-11-20", "2026-11-27"].map(|date| t.day(date).entries.first().map(|e| e.plan.is_some()));
+    let labels = |t: &mut T| { let Some(Item::Entry(id)) = t.pane.cursor.clone() else { panic!() }; t.with(|pane, cx| pane.entry_actions(cx, &id)).unwrap().1.into_iter().map(|line| (line.label, line.value)).collect::<Vec<_>>() };
+    t.alt('e'); t.typed("Zahnarzt"); t.press(K::Escape);
+    t.select("Zahnarzt");
+    t.key(K::Char('m'), ALT_SHIFT);
+    assert_eq!(t.pane.message, Some(("Dieser Eintrag wurde nicht verschoben.".into(), false)));
+    assert!(!labels(&mut t).iter().any(|(label, _)| label == "Zurück verschieben"));
+    let move_on = |t: &mut T| {
+        t.alt('m');
+        let id = t.day("2026-11-20").entries[0].id.clone();
+        t.date = d("2026-11-20");
+        t.pane.cursor = Some(Item::Entry(id.clone()));
+        t.with(|pane, cx| { pane.open_plan(cx, &id); pane.plan_click(cx, d("2026-11-27")); pane.confirm_plan(cx) });
+        t.date = d("2026-11-19");
+        t.select("Zahnarzt");
+    };
+    move_on(&mut t);
+    assert_eq!(places(&t), [Some(true), Some(true), Some(false)], "An event goes to tomorrow too, and on.");
+    let shown = labels(&mut t);
+    assert!(shown.contains(&("Zurück verschieben".into(), "Fr 20.11.".into())) && shown.contains(&("Hierher zurückholen".into(), "Do 19.11.".into())), "{shown:?}");
+    // A step back, asked on the first day: to the second; the trace stays chosen.
+    let out = t.key(K::Char('M'), ALT_SHIFT);
+    assert!(out.changed);
+    assert_eq!(places(&t), [Some(true), Some(false), None]);
+    assert_eq!(t.pane.message, Some(("Zurück auf Fr 20.11.".into(), false)));
+    assert!(matches!(&t.pane.cursor, Some(Item::Entry(id)) if *id == t.day("2026-11-19").entries[0].id));
+    assert!(!labels(&mut t).iter().any(|(label, _)| label == "Hierher zurückholen"), "One move: going back is the same.");
+    t.key(K::Char('M'), ALT_SHIFT);
+    assert_eq!(places(&t), [Some(false), None, None]);
+    // Strg too: straight to the day shown.
+    move_on(&mut t);
+    t.key(K::Char('M'), ctrl);
+    assert_eq!(places(&t), [Some(false), None, None]);
+    assert_eq!(t.entries(), ["Zahnarzt"]);
+    // On the moved entry itself it leaves the day shown.
+    t.alt('m');
+    t.date = d("2026-11-20");
+    t.pane.cursor = Some(Item::Entry(t.day("2026-11-20").entries[0].id.clone()));
+    t.key(K::Char('M'), ALT_SHIFT);
+    assert_eq!(places(&t), [Some(false), None, None]);
+    assert!(!matches!(t.pane.cursor, Some(Item::Entry(_))));
 }
 
 #[test]

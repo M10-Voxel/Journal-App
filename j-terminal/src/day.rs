@@ -118,8 +118,9 @@ pub enum SideView {
     Tags,
     Icons,
     Reminders,
-    /// The clock: minutes since midnight (none: no time), which part has the arrows, digits typed so far.
-    Time { minutes: Option<u32>, on_minutes: bool, typed: String },
+    /// The clock: the start and the end (none: only the moment) in minutes since the day's midnight, which of them and which
+    /// part of it has the arrows, digits typed so far.
+    Time { minutes: Option<u32>, end: Option<u32>, on_end: bool, on_minutes: bool, typed: String },
     /// The planning month and all confirmed target dates.
     Plan { cursor: PlanCursor, picked: BTreeSet<NaiveDate> },
     Description,
@@ -142,7 +143,7 @@ pub struct Side { pub entry: String, pub view: SideView, pub pick: usize }
 
 /// One action of an entry in the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Status, Kind, Priority, Tag, Time, Reminder, Icon, Description, Tomorrow, Plan, Jump, Delete }
+pub enum Action { Status, Kind, Priority, Tag, Time, Reminder, Icon, Description, Tomorrow, Plan, Jump, Back, BackHere, Delete }
 
 /// What Strg+K offers on an activity: its note (when it has one), its tick, the timer (start, pause, stop) and its time
 /// taken back (the minutes typed and the time the timer put into the calendar).
@@ -162,7 +163,10 @@ pub struct SidePanel {
     pub heading: String,
     pub heading_icon: &'static str,
     pub rows: Vec<SideRow>,
+    /// The start's hours and minutes, and whether the minutes have the arrows (of the start or the end).
     pub clock: (String, String, bool),
+    /// The end's hours and minutes (empty: none), and whether the arrows are there.
+    pub clock_end: (String, String, bool),
     pub month: String,
     pub weekdays: Vec<String>,
     pub cells: Vec<Cell>,
@@ -581,11 +585,13 @@ impl DayPane {
             (_, Some('d'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, false)); self.report(r) }
             (_, Some('x'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::toggle_status(day, &id, true)); self.report(r) }
             (_, Some('p'), false) => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
+            // Back to the day before the last move; with Strg to the day shown.
+            (_, Some('m'), true) => self.take_back(cx, &id, if mods.ctrl { ops::Back::Here } else { ops::Back::Step }),
             (_, Some('m'), false) => { let r = self.change_entry(cx, &id, |day, _| ops::plan_tomorrow(day, &id)); self.report(r) }
             // On a trace Alt+T goes to where it went.
             (_, Some('t'), false) if entry.plan.is_some() => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
             (_, Some('t'), false) => self.open_plan(cx, &id),
-            (_, Some('u'), false) => self.open_side(cx, &id, SideView::Time { minutes: entry.time.as_deref().and_then(ops::minutes), on_minutes: false, typed: String::new() }),
+            (_, Some('u'), false) => self.open_side(cx, &id, clock_of(&entry)),
             (_, Some('g'), false) => { let _ = tags; self.open_side(cx, &id, SideView::Tags) }
             (_, Some('i'), false) => self.open_side(cx, &id, SideView::Icons),
             (_, Some('b'), false) => self.open_side(cx, &id, SideView::Description),
@@ -604,6 +610,30 @@ impl DayPane {
         if scopes.len() > 1 { return self.open_side(cx, id, SideView::Delete(scopes)); }
         if scopes.is_empty() { return Out::default(); }
         self.remove_entries(cx, id, scopes.remove(0).ids)
+    }
+
+    /// A moved entry goes back (`ops::take_back`): the trace it is asked on stays chosen, else the line after the entry.
+    fn take_back(&mut self, cx: &mut Ctx, id: &str, back: ops::Back) -> Out {
+        let dt = day_texts(cx.language);
+        let Some(store) = cx.store.as_deref_mut() else { return self.report(Err(texts(cx.language).read_only.into())) };
+        let to = ops::back_to(store, id, back);
+        let Some((_, date)) = to.first() else { self.message = Some((dt.not_moved.into(), false)); return Out { focus: true, ..Out::default() } };
+        let text = dt.moved_back.replace("%s", &repeat::format_occurrence(*date, cx.language));
+        let items = self.items(cx);
+        let at = items.iter().position(|item| *item == Item::Entry(id.to_string()));
+        let Some(store) = cx.store.as_deref_mut() else { return Out::default() };
+        let result = ops::take_back(store, id, back).map_err(|error| error.to_string()).map(|dates| {
+            if let Some(snapshot) = cx.snapshot.as_deref_mut() { let _ = snapshot.reload_days(store, &dates); }
+        });
+        let done = result.is_ok();
+        let out = self.report(result);
+        if done {
+            self.side = None;
+            self.message = Some((text, false));
+            let after = self.items(cx);
+            if !after.contains(&Item::Entry(id.to_string())) { self.cursor = at.and_then(|at| after.get(at).or_else(|| after.get(at.saturating_sub(1)))).cloned(); }
+        }
+        out
     }
 
     /// One of the ways to delete (listed in the actions) is taken at once.
@@ -1107,15 +1137,24 @@ impl DayPane {
         }
     }
 
-    /// The actions an entry has (as the app offers them for it).
-    fn actions(entry: &journal_core::storage::Entry) -> Vec<Action> {
-        if entry.plan.is_some() { return vec![Action::Jump, Action::Kind, Action::Delete]; }
+    /// The actions an entry has (as the app offers them for it). A moved one can go back a day; on a trace with more
+    /// moves after it also straight to its own day.
+    fn actions(cx: &Ctx, entry: &journal_core::storage::Entry) -> Vec<Action> {
+        if entry.plan.is_some() {
+            let mut list = vec![Action::Jump, Action::Back];
+            if cx.store.as_deref().is_some_and(|store| ops::back_to(store, &entry.id, ops::Back::Step).iter().all(|(id, _)| *id != entry.id)) { list.push(Action::BackHere); }
+            list.extend([Action::Kind, Action::Delete]);
+            return list;
+        }
         let mut list = Vec::new();
         if entry.kind == "task" { list.push(Action::Status); }
         list.extend([Action::Kind, Action::Priority, Action::Tag]);
-        if entry.kind != "note" { list.extend([Action::Time, Action::Reminder]); }
+        if entry.kind != "note" { list.push(Action::Reminder); }
         list.extend([Action::Icon, Action::Description]);
-        if ops::can_plan(entry) { if entry.kind == "task" { list.push(Action::Tomorrow); } list.push(Action::Plan); }
+        // When it is: the time right above the days it can go to.
+        if entry.kind != "note" { list.push(Action::Time); }
+        if ops::can_plan(entry) { list.extend([Action::Tomorrow, Action::Plan]); }
+        if entry.origin.is_some() { list.push(Action::Back); }
         list.push(Action::Delete);
         list
     }
@@ -1128,7 +1167,8 @@ impl DayPane {
         let tag = entry.tag.as_ref().and_then(|id| tags.iter().find(|t| &t.id == id));
         let kind_name = |kind: &str| match kind { "event" => dt.kind_event, "note" => dt.kind_note, _ => dt.kind_task };
         let reminder = if entry.reminder { REMINDERS.iter().position(|r| *r == Some(entry.reminder_before)).map_or_else(|| format!("{} {}", entry.reminder_before, ft.minutes), |at| ft.reminder_presets[at].to_string()) } else { String::new() };
-        let lines = Self::actions(&entry).into_iter().map(|action| {
+        let back = |back| cx.store.as_deref().and_then(|store| ops::back_to(store, id, back).first().map(|(_, date)| repeat::format_occurrence(*date, cx.language))).unwrap_or_default();
+        let lines = Self::actions(cx, &entry).into_iter().map(|action| {
             let (icon, label, value, on): (&str, &str, String, bool) = match action {
                 Action::Status => ("journal-done", dt.status, (if entry.done { dt.status_done } else if entry.cancelled { dt.status_cancelled } else { dt.status_open }).into(), entry.done),
                 Action::Kind => (day_view::kind_icon(&entry.kind), dt.kind, kind_name(&entry.kind).into(), false),
@@ -1141,6 +1181,8 @@ impl DayPane {
                 Action::Tomorrow => ("journal-tomorrow", dt.tomorrow_action, String::new(), false),
                 Action::Plan => ("journal-plan-tomorrow", dt.plan, String::new(), false),
                 Action::Jump => ("journal-jump", dt.jump, String::new(), false),
+                Action::Back => ("journal-undo", dt.back, back(ops::Back::Step), false),
+                Action::BackHere => ("journal-undo", dt.back_here, back(ops::Back::Here), false),
                 Action::Delete => ("journal-trash", dt.delete, String::new(), false),
             };
             ActionLine { action, icon: icon.into(), label: label.into(), value, on, color: if action == Action::Tag { tag.and_then(|t| crate::calendar::parse_color(&t.color)) } else { None }, danger: action == Action::Delete }
@@ -1244,7 +1286,7 @@ impl DayPane {
                 _ => Out::default(),
             },
             SideView::Actions => {
-                let actions = Self::actions(&entry);
+                let actions = Self::actions(cx, &entry);
                 match key {
                     K::Up | K::BackTab => self.set_pick(pick(-1, actions.len())),
                     K::Down | K::Tab => self.set_pick(pick(1, actions.len())),
@@ -1295,24 +1337,32 @@ impl DayPane {
                 }
             }
             SideView::Description | SideView::ActivityNote => Out::default(),
-            SideView::Time { minutes, on_minutes, mut typed } => {
-                let value = minutes.unwrap_or(((cx_hour(cx) + 1) % 24) * 60);
-                let set = |this: &mut Self, minutes: Option<u32>, on_minutes: bool, typed: String| { if let Some(side) = &mut this.side { side.view = SideView::Time { minutes, on_minutes, typed }; } Out { focus: true, ..Out::default() } };
+            SideView::Time { minutes, end, on_end, on_minutes, mut typed } => {
+                let start = minutes.unwrap_or_else(|| next_hour(cx));
                 match key {
-                    K::Left | K::Right | K::Tab | K::BackTab => set(self, Some(value), !on_minutes, String::new()),
+                    K::Left | K::Right => self.set_clock(start, end, on_end, !on_minutes, String::new()),
+                    // Between the start and the end; there is one from then on (an hour later, until it is set).
+                    K::Tab | K::BackTab => self.clock_part(cx, !on_end, false),
+                    K::Char('-' | '–') => self.clock_part(cx, true, false),
                     K::Up | K::Down => {
-                        let up = key == K::Up;
                         let step = if on_minutes { if mods.ctrl { 15 } else { 1 } } else if mods.ctrl { 240 } else { 60 };
-                        let next = if up { (value + step) % 1440 } else { (value + 1440 - step % 1440) % 1440 };
-                        set(self, Some(next), on_minutes, String::new())
+                        self.clock_step(start, end, on_end, on_minutes, if key == K::Up { step } else { -step })
                     }
                     K::Char(digit @ '0'..='9') => {
                         typed.push(digit);
-                        let parsed = parse_clock(&typed);
-                        if typed.len() >= 4 { set(self, parsed.or(Some(value)), true, String::new()) } else { set(self, parsed.or(Some(value)), typed.len() > 2, typed) }
+                        let full = typed.len() >= 4;
+                        let on_minutes = typed.len() > 2;
+                        let (start, end) = match (parse_clock(&typed), on_end) {
+                            (Some(time), true) => (start, Some(end_at(start, end, time))),
+                            (Some(time), false) => (time, moved_end(start, end, time)),
+                            (None, _) => (start, end),
+                        };
+                        self.set_clock(start, end, on_end, on_minutes, if full { String::new() } else { typed })
                     }
+                    // The end goes (the moment stays); on the start the whole time.
+                    K::Delete if on_end => self.set_clock(start, None, false, false, String::new()),
                     K::Delete => { let r = self.change_entry(cx, &id, |day, _| ops::set_time(day, &id, None)); let out = self.report(r); self.side = None; out }
-                    K::Enter => { let r = self.change_entry(cx, &id, |day, _| ops::set_time(day, &id, Some(value))); let out = self.report(r); self.side = None; out }
+                    K::Enter => { let r = self.change_entry(cx, &id, |day, _| ops::set_span(day, &id, Some(start), end)); let out = self.report(r); self.side = None; out }
                     _ => Out { focus: true, ..Out::default() },
                 }
             }
@@ -1344,13 +1394,15 @@ impl DayPane {
             Action::Kind => { let at = ops::KINDS.iter().position(|k| *k == entry.kind).unwrap_or(1); let next = ops::KINDS[(at + 1) % 3]; let r = self.change_entry(cx, &id, |day, tags| ops::set_kind(day, tags, &id, next)); self.report(r) }
             Action::Priority => { let r = self.change_entry(cx, &id, |day, tags| ops::toggle_priority(day, tags, &id)); self.report(r) }
             Action::Tag => self.open_side(cx, &id, SideView::Tags),
-            Action::Time => self.open_side(cx, &id, SideView::Time { minutes: entry.time.as_deref().and_then(ops::minutes), on_minutes: false, typed: String::new() }),
+            Action::Time => self.open_side(cx, &id, clock_of(entry)),
             Action::Reminder => self.open_side(cx, &id, SideView::Reminders),
             Action::Icon => self.open_side(cx, &id, SideView::Icons),
             Action::Description => self.open_side(cx, &id, SideView::Description),
             Action::Tomorrow => { let r = self.change_entry(cx, &id, |day, _| ops::plan_tomorrow(day, &id)); let out = self.report(r); self.side = None; out }
             Action::Plan => self.open_plan(cx, &id),
             Action::Jump => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
+            Action::Back => self.take_back(cx, &id, ops::Back::Step),
+            Action::BackHere => self.take_back(cx, &id, ops::Back::Here),
             Action::Delete => self.delete(cx, &id),
         }
     }
@@ -1399,7 +1451,7 @@ impl DayPane {
                 let icon = found.get(index).map(|s| s.to_string());
                 self.change_entry(cx, &id, |day, _| ops::set_icon(day, &id, icon))
             }
-            SideView::Actions => { let Some(entry) = Self::entry(cx, &id) else { return Out::default() }; let actions = Self::actions(&entry); self.set_pick(index); return match actions.get(index) { Some(action) => self.act(cx, &entry, *action), None => Out::default() } }
+            SideView::Actions => { let Some(entry) = Self::entry(cx, &id) else { return Out::default() }; let actions = Self::actions(cx, &entry); self.set_pick(index); return match actions.get(index) { Some(action) => self.act(cx, &entry, *action), None => Out::default() } }
             _ => return Out::default(),
         };
         let out = self.report(r);
@@ -1442,19 +1494,36 @@ impl DayPane {
     /// Back from a picker (its heading's arrow), as Esc.
     pub fn side_back(&mut self, cx: &mut Ctx) -> Out { self.side_key(cx, K::Escape, Mods::default()) }
 
-    /// A click on the clock's hours or minutes.
-    pub fn clock_part(&mut self, minutes_part: bool) -> Out {
-        if let Some(Side { view: SideView::Time { on_minutes, typed, minutes }, .. }) = &mut self.side { *on_minutes = minutes_part; typed.clear(); if minutes.is_none() { *minutes = Some(9 * 60); } }
+    fn set_clock(&mut self, start: u32, end: Option<u32>, on_end: bool, on_minutes: bool, typed: String) -> Out {
+        if let Some(side) = &mut self.side { side.view = SideView::Time { minutes: Some(start), end, on_end, on_minutes, typed }; }
         Out { focus: true, ..Out::default() }
     }
 
-    /// The panel's mouse on a clock part: the wheel (steps) or a click (which part).
-    pub fn clock_wheel(&mut self, minutes_part: bool, steps: i32) -> Out {
-        let Some(Side { view: SideView::Time { minutes, .. }, .. }) = self.side.clone() else { return Out::default() };
-        let value = minutes.unwrap_or(9 * 60) as i32;
-        let next = (value + steps * if minutes_part { 5 } else { 60 }).rem_euclid(1440) as u32;
-        if let Some(side) = &mut self.side { side.view = SideView::Time { minutes: Some(next), on_minutes: minutes_part, typed: String::new() }; }
-        Out { focus: true, ..Out::default() }
+    /// The hours or minutes of the start or the end get the arrows (a click, Tab). An end not there yet is an hour later.
+    pub fn clock_part(&mut self, cx: &Ctx, on_end: bool, on_minutes: bool) -> Out {
+        let Some(Side { view: SideView::Time { minutes, end, .. }, .. }) = self.side.clone() else { return Out::default() };
+        let start = minutes.unwrap_or_else(|| next_hour(cx));
+        self.set_clock(start, if on_end { end.or(Some(start + 60)) } else { end }, on_end, on_minutes, String::new())
+    }
+
+    /// Minutes on or back: the start goes around the clock and takes the end along, the end stays after the start.
+    fn clock_step(&mut self, start: u32, end: Option<u32>, on_end: bool, on_minutes: bool, by: i32) -> Out {
+        let (start, end) = match end {
+            Some(end) if on_end => {
+                let next = end as i32 + by;
+                let most = (end - start).max(1440) as i32;
+                (start, Some(if next > start as i32 && next - start as i32 <= most { next as u32 } else { end }))
+            }
+            _ => { let next = (start as i32 + by).rem_euclid(1440) as u32; (next, moved_end(start, end, next)) }
+        };
+        self.set_clock(start, end, on_end, on_minutes, String::new())
+    }
+
+    /// The wheel over a part of the clock.
+    pub fn clock_wheel(&mut self, cx: &Ctx, on_end: bool, on_minutes: bool, steps: i32) -> Out {
+        self.clock_part(cx, on_end, on_minutes);
+        let Some(Side { view: SideView::Time { minutes: Some(start), end, .. }, .. }) = self.side.clone() else { return Out::default() };
+        self.clock_step(start, end, on_end, on_minutes, steps * if on_minutes { 5 } else { 60 })
     }
 
     /// The panel as drawn.
@@ -1512,10 +1581,18 @@ impl DayPane {
             SideView::Description | SideView::ActivityNote => {
                 panel.kind = 6; panel.heading = dt.description.into(); panel.heading_icon = "text-quote"; panel.text = self.side_text.clone(); panel.placeholder = dt.description_placeholder.into();
             }
-            SideView::Time { minutes, on_minutes, .. } => {
+            SideView::Time { minutes, end, on_end, on_minutes, .. } => {
                 panel.kind = 4; panel.heading = dt.time.into(); panel.heading_icon = "clock";
-                let value = minutes.unwrap_or(((cx_hour(cx) + 1) % 24) * 60);
-                panel.clock = (format!("{:02}", value / 60), format!("{:02}", value % 60), *on_minutes);
+                let start = minutes.unwrap_or_else(|| next_hour(cx));
+                let part = |value: u32| format!("{value:02}");
+                panel.clock = (part(start / 60), part(start % 60), *on_minutes);
+                panel.clock_end = end.map_or_else(Default::default, |end| (part(end / 60 % 24), part(end % 60), *on_end));
+                panel.confirm = dt.take.into();
+                // How long it is, and that it ends on a later day.
+                if let Some(end) = end {
+                    panel.confirm += &format!(" · {}", day_view::minutes_text(i64::from(end - start), cx.language));
+                    if end / 1440 > 0 && *end != 1440 { panel.confirm += &format!(" (+{} {})", end / 1440, dt.clock_day); }
+                }
             }
             SideView::Plan { cursor, picked } => {
                 panel.kind = 5; panel.heading = dt.plan.into(); panel.heading_icon = "calendar-arrow-up";
@@ -1538,6 +1615,24 @@ impl DayPane {
 pub const ICON_COLUMNS: usize = 7;
 
 fn cx_hour(cx: &Ctx) -> u32 { let _ = cx; chrono::Timelike::hour(&chrono::Local::now()) }
+
+fn next_hour(cx: &Ctx) -> u32 { (cx_hour(cx) + 1) % 24 * 60 }
+
+/// The clock on an entry's time and end.
+fn clock_of(entry: &journal_core::storage::Entry) -> SideView {
+    let minutes = entry.time.as_deref().and_then(ops::minutes);
+    let end = minutes.zip(entry.end.as_deref().and_then(ops::minutes)).filter(|(start, end)| end > start).map(|(_, end)| end);
+    SideView::Time { minutes, end, on_end: false, on_minutes: false, typed: String::new() }
+}
+
+/// The end when the start moves: as long as before.
+fn moved_end(start: u32, end: Option<u32>, next: u32) -> Option<u32> { end.map(|end| next + (end - start)) }
+
+/// The end at a clock time: the next such time after the start (on its last day, when it lasts for days).
+fn end_at(start: u32, end: Option<u32>, time: u32) -> u32 {
+    let day = end.filter(|end| end - start > 1440).map_or(0, |end| end / 1440 * 1440);
+    if day + time > start { day + time } else { day + time + 1440 }
+}
 
 /// "9", "930", "14", "1430" → minutes.
 fn parse_clock(typed: &str) -> Option<u32> {

@@ -71,6 +71,30 @@ component PopoverSearch inherits Rectangle {
     }
 }
 
+// The hours or the minutes of a time on the clock, lit while the arrows are there.
+component ClockPart inherits Rectangle {
+    in property <string> value;
+    in property <bool> lit;
+    callback used(int);
+    width: shown.preferred-width + Theme.clock-span-inset * 2; height: Theme.clock-span-height;
+    background: root.lit ? Theme.popup-selected : Theme.popup-field; border-radius: Theme.block-radius;
+    border-width: Theme.border-width; border-color: root.lit ? Theme.field-focus : Theme.edge;
+    shown := Text { text: root.value; font-family: Theme.write-font; font-size: Theme.clock-span-size; color: Theme.popup-strong; horizontal-alignment: center; vertical-alignment: center; }
+    TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.used(0); } scroll-event(event) => { root.used(event.delta-y > 0 ? 1 : -1); accept } }
+}
+
+component ClockTime inherits HorizontalLayout {
+    in property <string> hours;
+    in property <string> minutes;
+    in property <bool> active;
+    in property <bool> on-minutes;
+    callback part(bool, int);
+    spacing: Theme.clock-span-gap;
+    ClockPart { value: root.hours; lit: root.active && !root.on-minutes; used(steps) => { root.part(false, steps); } }
+    Text { text: ":"; font-family: Theme.write-font; font-size: Theme.clock-span-size; color: Theme.popup-muted; vertical-alignment: center; }
+    ClockPart { value: root.minutes; lit: root.active && root.on-minutes; used(steps) => { root.part(true, steps); } }
+}
+
 // The actions behind Strg+K, as Raycast's action panel: a card over the footer at the right, a short list with
 // sections, each action's keys at its right, the search under it. The pickers of an entry (tags, icons, reminders,
 // the clock, a month to plan on, the description) open in the same card; Esc goes back to the list.
@@ -97,6 +121,11 @@ export component ActionPopover inherits Rectangle {
     in property <string> side-clock-hours;
     in property <string> side-clock-minutes;
     in property <bool> side-clock-on-minutes;
+    // The end (empty: none), and whether the arrows are there.
+    in property <string> side-clock-end-hours;
+    in property <string> side-clock-end-minutes;
+    in property <bool> side-clock-on-end;
+    in property <string> side-clock-end-label;
     in property <string> side-month-title;
     in property <[string]> side-weekdays;
     in property <[MonthCell]> side-cells;
@@ -114,7 +143,8 @@ export component ActionPopover inherits Rectangle {
     callback side-month(int);
     callback side-confirm();
     callback side-back();
-    callback side-clock(bool, int);
+    // Of the end (else the start), its minutes (else the hours), steps of the wheel (0: a click).
+    callback side-clock(bool, bool, int);
     callback day-key(string, int);
 
     // Opened by a right click: smaller lines, the search on top, no keys.
@@ -303,23 +333,31 @@ export component ActionPopover inherits Rectangle {
                 icon-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-choose(i); } }
             }
         }
-        // The clock: big hours and minutes; the wheel or ↑/↓ change the part with the arrows.
+        // The clock: the start and, only when wanted, the end beside it; the wheel or ↑/↓ change the part with the arrows.
         if root.side-open && root.side-kind == 4: HorizontalLayout {
             alignment: center; spacing: Theme.gap; padding: Theme.popover-padding;
-            Rectangle {
-                width: side-hours.preferred-width + Theme.clock-inset * 2; height: Theme.clock-box-height;
-                background: !root.side-clock-on-minutes ? Theme.popup-selected : Theme.popup-field; border-radius: Theme.block-radius;
-                border-width: Theme.border-width; border-color: !root.side-clock-on-minutes ? Theme.field-focus : Theme.edge;
-                side-hours := Text { text: root.side-clock-hours; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.popup-strong; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-clock(false, 0); } scroll-event(event) => { root.side-clock(false, event.delta-y > 0 ? 1 : -1); accept } }
+            ClockTime {
+                hours: root.side-clock-hours; minutes: root.side-clock-minutes;
+                active: !root.side-clock-on-end; on-minutes: root.side-clock-on-minutes;
+                part(minutes, steps) => { root.side-clock(false, minutes, steps); }
             }
-            Text { text: ":"; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.popup-muted; vertical-alignment: center; }
-            Rectangle {
-                width: side-minutes.preferred-width + Theme.clock-inset * 2; height: Theme.clock-box-height;
-                background: root.side-clock-on-minutes ? Theme.popup-selected : Theme.popup-field; border-radius: Theme.block-radius;
-                border-width: Theme.border-width; border-color: root.side-clock-on-minutes ? Theme.field-focus : Theme.edge;
-                side-minutes := Text { text: root.side-clock-minutes; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.popup-strong; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-clock(true, 0); } scroll-event(event) => { root.side-clock(true, event.delta-y > 0 ? 1 : -1); accept } }
+            Text { text: "–"; font-family: Theme.write-font; font-size: Theme.clock-span-size; color: root.side-clock-end-hours == "" ? Theme.popup-placeholder : Theme.popup-muted; vertical-alignment: center; }
+            if root.side-clock-end-hours != "": ClockTime {
+                hours: root.side-clock-end-hours; minutes: root.side-clock-end-minutes;
+                active: root.side-clock-on-end; on-minutes: root.side-clock-on-minutes;
+                part(minutes, steps) => { root.side-clock(true, minutes, steps); }
+            }
+            // No end: a quiet place for it, as wide as the time it would be.
+            if root.side-clock-end-hours == "": Rectangle {
+                width: Theme.clock-span-slot; height: Theme.clock-span-height;
+                background: end-touch.has-hover ? Theme.hover : transparent; border-radius: Theme.block-radius;
+                border-width: Theme.border-width; border-color: Theme.edge;
+                HorizontalLayout {
+                    alignment: center; spacing: Theme.gap;
+                    Text { text: root.side-clock-end-label; color: Theme.popup-placeholder; font-size: root.text-size; vertical-alignment: center; }
+                    KeyCaps { caps: ["Tab"]; }
+                }
+                end-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.side-clock(true, false, 0); } }
             }
         }
         // The month to plan on: the entry's own day quiet, today marked, the chosen day(s) in the accent.

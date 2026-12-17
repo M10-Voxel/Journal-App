@@ -178,7 +178,9 @@ Unter der Suchleiste steht der gewählte Tag, standardmäßig **heute**. Die Ein
 | Alt+A / Alt+E / Alt+N | neue Aufgabe / neues Ereignis / neue Notiz (hinter dem gewählten Eintrag) |
 | Alt+D / Alt+X / Leertaste | erledigt / abgebrochen / erledigt umschalten |
 | Alt+P | wichtig |
-| Alt+M | auf morgen (Aufgaben) |
+| Alt+M | auf morgen (Aufgaben und Ereignisse) |
+| Alt+Shift+M | Verschobenen Eintrag auf den Tag vor der letzten Verschiebung zurückholen. Geht auf jeder Spur und auf dem Eintrag selbst, auch mehrmals nacheinander. |
+| Strg+Alt+Shift+M | Verschobenen Eintrag direkt auf den gezeigten Tag zurückholen. Alle späteren Stationen fallen weg. |
 | Alt+T | Auf einen oder mehrere Tage planen. Auf einer Spur zum Ziel springen. |
 | Alt+U / Alt+R / Alt+G / Alt+I / Alt+B | Uhrzeit / Erinnerung / Tag / Symbol / Beschreibung (im Seitenfenster) |
 | Alt+Shift+E / A / N | als Ereignis / Aufgabe / Notiz |
@@ -194,13 +196,13 @@ Unter der Suchleiste steht der gewählte Tag, standardmäßig **heute**. Die Ein
 ### Das Seitenfenster (fährt links aus dem Fenster)
 
 Ein Klick auf das Symbol eines Eintrags (oder Alt+Enter) öffnet links ein schmales Fenster. Das Hauptfenster bleibt dabei an seiner Stelle, es wird nach links breiter. Darin stehen die Einstellungen des Eintrags, je eine Zeile:
-- Status, Typ, Wichtig, Tag, Uhrzeit, Erinnerung, Symbol, Beschreibung
-- auf morgen, Planen, Löschen
-- bei einer Spur: zum geplanten Tag
+- Status, Typ, Wichtig, Tag, Erinnerung, Symbol, Beschreibung
+- Uhrzeit, auf morgen, Planen, bei verschobenen Einträgen zurück verschieben, Löschen
+- bei einer Spur: zum geplanten Tag, zurück verschieben, bei mehreren Stationen auch hierher zurückholen
 
 ↑/↓ wählt, ←/→ ändert Status/Typ/Wichtig, Enter oder ein Klick öffnet bzw. führt aus. Die Auswahl öffnet sich im selben Bereich:
 - **Planen** öffnet den Monat mit denselben Auswahlgesten wie im Formular. H springt zu heute. Enter plant auf die ausgewählten Tage oder direkt auf den Tag unter dem Cursor.
-- **Uhrzeit:** große Uhr. ↑/↓ und das Mausrad ändern den Wert, ←/→ wechselt zwischen Stunden und Minuten, Ziffern tippen die Zeit, Entf entfernt sie. Die Dauer bleibt erhalten.
+- **Uhrzeit:** Uhr mit Beginn und, nur wenn gewünscht, Ende. ↑/↓ und das Mausrad ändern den Wert, ←/→ wechselt zwischen Stunden und Minuten, Ziffern tippen die Zeit. Für einen Zeitpunkt reicht `1430` und Enter. Tab, `-` oder ein Klick auf „Ende“ legt ein Ende an (zunächst eine Stunde später), z. B. `1430-1545`. Tab wechselt danach zwischen beiden. Ein Ende vor dem Beginn liegt am nächsten Tag. Entf entfernt am Ende nur das Ende, am Beginn die ganze Uhrzeit. Ändert sich der Beginn, bleibt die Dauer erhalten.
 - **Tag, Erinnerung:** Listen (beim Tag direkt per Ziffer 0–9).
 - **Symbol:** Raster mit Suche beim Tippen.
 - **Beschreibung:** Textfeld, Esc speichert.

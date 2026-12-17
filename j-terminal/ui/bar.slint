@@ -533,6 +533,10 @@ export component Bar inherits Window {
     in property <string> side-clock-hours;
     in property <string> side-clock-minutes;
     in property <bool> side-clock-on-minutes;
+    in property <string> side-clock-end-hours;
+    in property <string> side-clock-end-minutes;
+    in property <bool> side-clock-on-end;
+    in property <string> side-clock-end-label;
     in property <string> side-month-title;
     in property <[string]> side-weekdays;
     in property <[MonthCell]> side-cells;
@@ -549,7 +553,7 @@ export component Bar inherits Window {
     callback side-close();
     callback side-back();
     // The clock: a part clicked (steps 0) or turned with the wheel.
-    callback side-clock(bool, int);
+    callback side-clock(bool, bool, int);
     // The actions behind Strg+K.
     in property <bool> menu-open;
     in property <bool> app-menu;
@@ -1932,6 +1936,8 @@ export component Bar inherits Window {
             side-open: root.side-open; side-kind: root.side-kind; side-title: root.side-title; side-heading: root.side-heading;
             side-heading-icon: root.side-heading-icon; side-rows: root.side-rows; side-focus-index: root.side-focus-index;
             side-clock-hours: root.side-clock-hours; side-clock-minutes: root.side-clock-minutes; side-clock-on-minutes: root.side-clock-on-minutes;
+            side-clock-end-hours: root.side-clock-end-hours; side-clock-end-minutes: root.side-clock-end-minutes;
+            side-clock-on-end: root.side-clock-on-end; side-clock-end-label: root.side-clock-end-label;
             side-month-title: root.side-month-title; side-weekdays: root.side-weekdays; side-cells: root.side-cells;
             side-confirm-text: root.side-confirm-text; side-text: root.side-text; side-placeholder: root.side-placeholder;
             icon-back: root.icon-menu-back; icon-forward: root.icon-menu-forward; focus-request: root.popover-focus;
@@ -1942,7 +1948,7 @@ export component Bar inherits Window {
             side-month(by) => { root.side-month(by); }
             side-confirm => { root.side-confirm(); }
             side-back => { root.side-back(); }
-            side-clock(minutes, steps) => { root.side-clock(minutes, steps); }
+            side-clock(end, minutes, steps) => { root.side-clock(end, minutes, steps); }
             day-key(text, mods) => { root.day-key(text, mods); }
         }
     }

@@ -2,8 +2,10 @@
 //! `planning.ts`, branch `Windows`). Pure functions on `journal_core::storage::Day` and the period data's JSON; saving is
 //! the caller's (`Store::save` checks the revision and writes the copies of planned entries itself).
 use chrono::NaiveDate;
-use journal_core::storage::{Day, Entry, Plan, PlanTarget, Tag};
+use journal_core::storage::{Day, Entry, Plan, PlanTarget, Store, Tag};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::repeat;
 
 pub const KINDS: [&str; 3] = ["event", "task", "note"];
@@ -114,6 +116,14 @@ pub fn set_time(day: &mut Day, id: &str, start: Option<u32>) -> Result<(), Strin
     Ok(())
 }
 
+/// The time and the end as given (the clock): without an end only the moment, without a start neither.
+pub fn set_span(day: &mut Day, id: &str, start: Option<u32>, end: Option<u32>) -> Result<(), String> {
+    set_time(day, id, start)?;
+    let entry = find(day, id)?;
+    entry.end = start.zip(end).filter(|(start, end)| end > start).map(|(_, end)| clock(end));
+    Ok(())
+}
+
 /// The reminder: none, or this many minutes before (0 at the time).
 pub fn set_reminder(day: &mut Day, id: &str, before: Option<i64>) -> Result<(), String> {
     let entry = find(day, id)?;
@@ -139,11 +149,99 @@ pub fn plan(day: &mut Day, id: &str, dates: &[NaiveDate], via: &str) -> Result<(
     Ok(())
 }
 
-/// Tomorrow (`tomorrowChange`, tasks only as with Alt+M).
+/// Tomorrow (`tomorrowChange`; here for events as well as tasks).
 pub fn plan_tomorrow(day: &mut Day, id: &str) -> Result<(), String> {
     let today = NaiveDate::parse_from_str(&day.date, "%Y-%m-%d").map_err(|e| e.to_string())?;
-    if day.entries.iter().find(|e| e.id == id).is_some_and(|e| e.kind != "task") { return Err("Morgen gibt es für Aufgaben".into()); }
     plan(day, id, &[repeat::shift(today, 1)], "tomorrow")
+}
+
+// ----- Taking a move back -----
+
+/// How far a moved entry is taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Back {
+    /// One step: to the day it was on before its last move, wherever in the chain this is asked.
+    Step,
+    /// To the day of the trace it is asked on, over all later moves.
+    Here,
+}
+
+/// The traces of the journal by id: the day each stands on and where its entry went.
+type Traces = HashMap<String, (String, Plan)>;
+
+fn traces(conn: &Connection) -> Result<Traces, Box<dyn std::error::Error>> {
+    let mut found = conn.prepare_cached("SELECT id, day_date, plan FROM entries WHERE plan IS NOT NULL")?;
+    let rows = found.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter().map(|(id, date, plan)| Ok((id, (date, serde_json::from_str(&plan)?)))).collect()
+}
+
+/// The traces that become the entry again. A step back from a trace follows the moves to the last one; from the entry
+/// itself it is the trace it came from. Planned to several days and moved on there, each of the last moves is taken back.
+fn restored(traces: &Traces, id: &str, back: Back) -> Vec<String> {
+    if back == Back::Here { return traces.contains_key(id).then(|| id.to_string()).into_iter().collect(); }
+    let start = if traces.contains_key(id) { Some(id) } else { traces.iter().find(|(_, (_, plan))| plan.targets.iter().any(|target| target.id == id)).map(|(id, _)| id.as_str()) };
+    let (mut last, mut seen, mut open) = (Vec::new(), HashSet::new(), Vec::from_iter(start));
+    while let Some(id) = open.pop() {
+        if !seen.insert(id) { continue; }
+        let on: Vec<&str> = traces[id].1.targets.iter().map(|target| target.id.as_str()).filter(|target| traces.contains_key(*target)).collect();
+        if on.is_empty() { last.push(id.to_string()); } else { open.extend(on); }
+    }
+    last
+}
+
+/// Where `take_back` would put the entry: the ids and days of the traces (none: it was not moved).
+pub fn back_to(store: &Store, id: &str, back: Back) -> Vec<(String, NaiveDate)> {
+    let Ok(traces) = traces(&store.conn) else { return Vec::new() };
+    let mut found: Vec<_> = restored(&traces, id, back).into_iter().filter_map(|id| { let date = traces[&id].0.parse().ok()?; Some((id, date)) }).collect();
+    found.sort_by_key(|(_, date)| *date);
+    found
+}
+
+/// Takes a move back, in one step of the history: the trace is the entry again – as it was last (its time, its tick …) –
+/// and what came after it goes. A series the move started goes with it; its finished occurrences stay. Returns the days
+/// that changed.
+pub fn take_back(store: &mut Store, id: &str, back: Back) -> Result<Vec<NaiveDate>, Box<dyn std::error::Error>> {
+    let tx = store.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    journal_core::history::begin(&tx)?;
+    let traces = traces(&tx)?;
+    let mut touched = BTreeSet::new();
+    for home in restored(&traces, id, back) {
+        // What follows the trace: its targets, theirs where they were moved on, and the series started on the way.
+        let (mut after, mut series, mut seen, mut open) = (Vec::new(), Vec::new(), HashSet::from([home.as_str()]), vec![home.as_str()]);
+        while let Some((_, plan)) = open.pop().and_then(|id| traces.get(id)) {
+            series.extend(plan.repeat.as_ref().map(|repeat| repeat.series.as_str()));
+            for target in &plan.targets { if seen.insert(&target.id) { after.push(target.id.as_str()); open.push(&target.id); } }
+        }
+        // The entry as it stands now; on several days (or deleted there) the trace's own state counts.
+        let mut live = Vec::new();
+        for id in after.iter().filter(|id| !traces.contains_key(**id)) {
+            let found: Option<Option<String>> = tx.query_row("SELECT series FROM entries WHERE id=?1", [id], |r| r.get(0)).optional()?;
+            if let Some(of) = found { live.push((*id, of)); }
+        }
+        tx.execute("UPDATE entries SET plan=NULL WHERE id=?1", [&home])?;
+        if let [(now, of)] = live.as_slice() {
+            tx.execute("UPDATE entries SET (kind,text,description,tag,priority,icon,done,cancelled,time,end_time,time_grid,reminder,reminder_before,show_in_journal)
+                = (SELECT kind,text,description,tag,priority,icon,done,cancelled,time,end_time,time_grid,reminder,reminder_before,show_in_journal FROM entries WHERE id=?2) WHERE id=?1", [home.as_str(), now])?;
+            // A repetition given to it after the move stays with it.
+            if let Some(of) = of.as_deref().filter(|of| !series.contains(of)) { tx.execute("UPDATE entries SET series=?2 WHERE id=?1", [home.as_str(), of])?; }
+        }
+        for id in &after {
+            let date: Option<String> = tx.query_row("DELETE FROM entries WHERE id=?1 RETURNING day_date", [id], |r| r.get(0)).optional()?;
+            touched.extend(date);
+        }
+        for series in series {
+            let gone = tx.prepare("DELETE FROM entries WHERE series=?1 AND id<>?2 AND plan IS NULL AND done=0 AND cancelled=0 RETURNING day_date")?
+                .query_map([series, home.as_str()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            touched.extend(gone);
+            // What is left of it ends there, so that no new occurrences follow.
+            tx.execute("UPDATE series SET rule=json_set(rule, '$.end', json_object('until', (SELECT MAX(day_date) FROM entries WHERE series=?1))) WHERE id=?1 AND EXISTS (SELECT 1 FROM entries WHERE series=?1)", [series])?;
+        }
+        touched.insert(traces[&home].0.clone());
+    }
+    tx.execute("DELETE FROM series WHERE NOT EXISTS (SELECT 1 FROM entries WHERE entries.series=series.id)", [])?;
+    for date in &touched { tx.execute("UPDATE days SET revision=revision+1 WHERE date=?1", [date])?; }
+    tx.commit()?;
+    Ok(touched.iter().filter_map(|date| date.parse().ok()).collect())
 }
 
 /// One place up or down among the shown entries of its group (`moveEntryByOffset`); false when it cannot.
@@ -410,7 +508,11 @@ mod tests {
         plan(&mut d, "x", &[repeat::d("2026-11-21"), repeat::d("2026-11-19"), repeat::d("2026-11-23")], "days").unwrap();
         let planned = d.entries[0].plan.clone().unwrap();
         assert_eq!((planned.via.as_str(), planned.targets.iter().map(|t| t.date.as_str()).collect::<Vec<_>>()), ("days", vec!["2026-11-21", "2026-11-23"]), "Its own day is no target.");
-        assert!(plan_tomorrow(&mut day(json!([e("y", "event", json!({}))])), "y").is_err(), "Tomorrow is for tasks.");
+        let mut d = day(json!([e("y", "event", json!({ "time": "22:00", "end": "25:00" })), e("n", "note", json!({}))]));
+        plan_tomorrow(&mut d, "y").unwrap();
+        let planned = d.entries[0].plan.clone().unwrap();
+        assert_eq!((planned.targets[0].date.as_str(), planned.time.as_deref(), planned.end.as_deref()), ("2026-11-20", Some("22:00"), Some("25:00")), "Events go to tomorrow too.");
+        assert!(plan_tomorrow(&mut d, "n").is_err(), "A note has no day to go to.");
     }
 
     #[test]
@@ -429,6 +531,117 @@ mod tests {
             assert!(store.load("2026-11-19").unwrap().entries[0].plan.is_some(), "A trace stays.");
         }
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    /// A store of its own with "Steuer" (an event at 14:00) on Monday, moved to Tuesday and from there to Friday.
+    fn moved(test: impl FnOnce(&mut Store, [String; 3])) {
+        let path = std::env::temp_dir().join(format!("j-terminal-back-{}.sqlite3", uuid::Uuid::new_v4()));
+        {
+            let mut store = Store::open(&path).unwrap();
+            let mut d = store.load(MONDAY).unwrap();
+            let first = create(&mut d, &[], "event", "Steuer", None, None);
+            set_time(&mut d, &first, Some(14 * 60)).unwrap();
+            store.save(d).unwrap();
+            let second = plan_on(&mut store, MONDAY, &first, &[TUESDAY]).remove(0);
+            let third = plan_on(&mut store, TUESDAY, &second, &[FRIDAY]).remove(0);
+            test(&mut store, [first, second, third]);
+        }
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+    const MONDAY: &str = "2026-11-23";
+    const TUESDAY: &str = "2026-11-24";
+    const FRIDAY: &str = "2026-11-27";
+    fn plan_on(store: &mut Store, date: &str, id: &str, to: &[&str]) -> Vec<String> {
+        let mut d = store.load(date).unwrap();
+        plan(&mut d, id, &to.iter().map(|d| repeat::d(d)).collect::<Vec<_>>(), "days").unwrap();
+        let ids = d.entries.iter().find(|e| e.id == id).unwrap().plan.as_ref().unwrap().targets.iter().map(|t| t.id.clone()).collect();
+        store.save(d).unwrap();
+        ids
+    }
+    /// Per day: "-" nothing, "→" a trace, "•" the entry itself.
+    fn places(store: &Store) -> [String; 3] {
+        [MONDAY, TUESDAY, FRIDAY].map(|date| { let d = store.load(date).unwrap(); if d.entries.is_empty() { "-".into() } else { d.entries.iter().map(|e| if is_trace(e) { '→' } else { '•' }).collect() } })
+    }
+
+    #[test]
+    fn a_step_back_goes_to_the_day_before_from_anywhere_in_the_chain() {
+        for asked in 0..3 {
+            moved(|store, ids| {
+                assert_eq!(places(store), ["→", "→", "•"]);
+                // What was changed at the last day comes along.
+                let mut friday = store.load(FRIDAY).unwrap();
+                set_span(&mut friday, &ids[2], Some(16 * 60), Some(17 * 60)).unwrap();
+                store.save(friday).unwrap();
+                assert_eq!(back_to(store, &ids[asked], Back::Step), [(ids[1].clone(), repeat::d(TUESDAY))]);
+                let days = take_back(store, &ids[asked], Back::Step).unwrap();
+                assert_eq!(days, [repeat::d(TUESDAY), repeat::d(FRIDAY)]);
+                assert_eq!(places(store), ["→", "•", "-"]);
+                let tuesday = store.load(TUESDAY).unwrap();
+                assert_eq!((tuesday.entries[0].time.as_deref(), tuesday.entries[0].end.as_deref()), (Some("16:00"), Some("17:00")));
+                // Once more: to Monday; then there is nothing left to take back.
+                take_back(store, &ids[0], Back::Step).unwrap();
+                assert_eq!(places(store), ["•", "-", "-"]);
+                assert!(back_to(store, &ids[0], Back::Step).is_empty() && take_back(store, &ids[0], Back::Step).unwrap().is_empty());
+                // Each was one step of the history.
+                journal_core::history::step(store, false).unwrap();
+                assert_eq!(places(store), ["→", "•", "-"]);
+                journal_core::history::step(store, false).unwrap();
+                assert_eq!(places(store), ["→", "→", "•"]);
+                journal_core::history::step(store, true).unwrap();
+                assert_eq!(places(store), ["→", "•", "-"]);
+            });
+        }
+    }
+
+    #[test]
+    fn bringing_it_here_skips_the_days_after() {
+        moved(|store, ids| {
+            take_back(store, &ids[0], Back::Here).unwrap();
+            assert_eq!(places(store), ["•", "-", "-"]);
+            // It can be moved anew.
+            plan_on(store, MONDAY, &ids[0], &[FRIDAY]);
+            assert_eq!(places(store), ["→", "-", "•"]);
+        });
+        moved(|store, ids| {
+            take_back(store, &ids[1], Back::Here).unwrap();
+            assert_eq!(places(store), ["→", "•", "-"], "The way here stays.");
+            assert!(back_to(store, &ids[1], Back::Here).is_empty(), "Here already.");
+        });
+        // Deleted where it went: the trace still brings it back.
+        moved(|store, ids| {
+            let mut friday = store.load(FRIDAY).unwrap();
+            friday.entries.clear();
+            store.save(friday).unwrap();
+            take_back(store, &ids[0], Back::Step).unwrap();
+            assert_eq!(places(store), ["→", "•", "-"]);
+            assert_eq!(store.load(TUESDAY).unwrap().entries[0].time.as_deref(), Some("14:00"));
+        });
+    }
+
+    #[test]
+    fn several_days_and_a_series_started_by_the_move_come_back_as_one() {
+        moved(|store, ids| {
+            take_back(store, &ids[0], Back::Here).unwrap();
+            let copies = plan_on(store, MONDAY, &ids[0], &[TUESDAY, FRIDAY]);
+            assert_eq!(places(store), ["→", "•", "•"]);
+            take_back(store, &copies[1], Back::Step).unwrap();
+            assert_eq!(places(store), ["•", "-", "-"]);
+            // Moved to Tuesday and repeating from there: the finished occurrence stays, its series ends with it.
+            let mut d = store.load(MONDAY).unwrap();
+            set_kind(&mut d, &[], &ids[0], "task").unwrap();
+            plan(&mut d, &ids[0], &[repeat::d(TUESDAY)], "date").unwrap();
+            let series = uuid::Uuid::new_v4().to_string();
+            d.entries[0].plan.as_mut().unwrap().repeat = Some(serde_json::from_value(json!({ "series": series, "rule": { "start": TUESDAY, "unit": "day", "every": 3 }, "horizon": "2026-12-01", "dates": [FRIDAY, "2026-11-30"] })).unwrap());
+            store.save(d).unwrap();
+            let mut friday = store.load(FRIDAY).unwrap();
+            let done = friday.entries[0].id.clone();
+            toggle_status(&mut friday, &done, false).unwrap();
+            store.save(friday).unwrap();
+            take_back(store, &ids[0], Back::Step).unwrap();
+            assert_eq!(places(store), ["•", "-", "•"]);
+            assert!(store.load("2026-11-30").unwrap().entries.is_empty() && !store.load(MONDAY).unwrap().entries[0].done);
+            assert_eq!(store.series().unwrap().iter().map(|s| s.rule["end"]["until"].as_str().unwrap().to_string()).collect::<Vec<_>>(), [FRIDAY]);
+        });
     }
 
     #[test]

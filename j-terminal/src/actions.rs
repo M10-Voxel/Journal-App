@@ -51,6 +51,8 @@ impl Id {
                 Action::Description => "day-description",
                 Action::Tomorrow => "day-tomorrow",
                 Action::Plan => "day-plan",
+                Action::Back => "day-back",
+                Action::BackHere => "day-back-here",
                 Action::Delete => "day-remove",
                 Action::Kind | Action::Jump => return None,
             },

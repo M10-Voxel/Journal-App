@@ -1522,13 +1522,17 @@ impl App {
         self.bar.set_side_clock_hours(side.clock.0.into());
         self.bar.set_side_clock_minutes(side.clock.1.into());
         self.bar.set_side_clock_on_minutes(side.clock.2);
+        self.bar.set_side_clock_end_hours(side.clock_end.0.into());
+        self.bar.set_side_clock_end_minutes(side.clock_end.1.into());
+        self.bar.set_side_clock_on_end(side.clock_end.2);
+        self.bar.set_side_clock_end_label(dt.clock_end.into());
         self.bar.set_side_month_title(side.month.into());
         self.bar.set_side_weekdays(strings(side.weekdays));
         self.side_cells = side.cells.iter().map(|c| c.date).collect();
         self.bar.set_side_cells(std::rc::Rc::new(slint::VecModel::from(side.cells.iter().map(|c| MonthCell {
             label: c.label.clone().into(), in_month: c.in_month, today: c.today, cursor: c.cursor, picked: c.picked, own: c.own, pending: c.pending, disabled: c.disabled,
         }).collect::<Vec<_>>())).into());
-        self.bar.set_side_confirm_text(if side.kind == 4 { dt.take.into() } else { side.confirm.into() });
+        self.bar.set_side_confirm_text(side.confirm.into());
         self.bar.set_side_text_shown(side.text.into());
         self.bar.set_side_placeholder(side.placeholder.into());
 
@@ -2378,8 +2382,8 @@ fn connect(bar: &Bar) {
         app.effect(effect);
     }));
     bar.on_side_close(|| with_app(|app| { let out = app.state.pane.close_side(); let effect = app.state.pane_effect(out); app.effect(effect); }));
-    bar.on_side_clock(|minutes, steps| with_app(|app| {
-        let out = if steps == 0 { app.state.pane.clock_part(minutes) } else { app.state.pane.clock_wheel(minutes, steps) };
+    bar.on_side_clock(|end, minutes, steps| with_app(|app| {
+        let out = app.state.with_pane(|pane, cx| if steps == 0 { pane.clock_part(cx, end, minutes) } else { pane.clock_wheel(cx, end, minutes, steps) });
         let effect = app.state.pane_effect(out);
         app.effect(effect);
     }));
@@ -4183,6 +4187,18 @@ mod tests {
         type_text(&bar, "uhr");
         send_key_combo(&bar, [K::Return]);
         assert_eq!(bar.get_side_kind(), 4, "The clock.");
+        type_text(&bar, "1430");
+        capture(&bar, "actions-clock");
+        assert_eq!(bar.get_side_clock_end_hours(), "");
+        send_key_combo(&bar, [K::Tab]);
+        assert!(bar.get_side_clock_on_end() && bar.get_side_clock_end_hours() == "15", "Tab: the end.");
+        type_text(&bar, "1545");
+        capture(&bar, "actions-clock-span");
+        for look in [settings::Look::Nebula, settings::Look::Journal] {
+            with_app(|app| { app.state.preferences.look = look; app.apply_look(); app.draw(); });
+            capture(&bar, if look == settings::Look::Nebula { "actions-clock-nebula" } else { "actions-clock-journal" });
+        }
+        with_app(|app| { app.state.preferences.look = settings::Look::default(); app.apply_look(); app.draw(); });
         send_key_combo(&bar, [K::Backspace]);
         assert!(bar.get_menu_open() && !bar.get_side_open(), "Backspace: back to the actions.");
         // ↓ to the last line: the list follows.
