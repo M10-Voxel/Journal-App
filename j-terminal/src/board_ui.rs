@@ -1873,7 +1873,6 @@ pub fn connect(bar: &Bar) {
     ui.on_point(|p, x, y| with_app(|a| a.board_point(p, x, y, 0.5, false)));
 }
 fn choose_image(position: Option<(f32, f32)>) {
-    #[cfg(windows)]
     slint::Timer::single_shot(Duration::ZERO, move || {
         let Some((bar, period, date)) =
             with_app_value(|a| a.board.as_ref().map(|b| (a.bar.clone_strong(), b.period, b.date)))

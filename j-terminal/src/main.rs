@@ -49,6 +49,7 @@ mod shortcuts;
 mod settings;
 mod texts;
 mod turned;
+mod update;
 
 use std::{cell::RefCell, path::PathBuf, time::Duration};
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -154,6 +155,8 @@ thread_local! {
 
 thread_local! {
     static PICKING_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The main window had the keyboard since it was last shown.
+    static HAD_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The file dialog closed. Keep ignoring focus loss a moment longer: Windows reports it only after the dialog is gone.
@@ -162,7 +165,6 @@ fn picking_done() {
 }
 
 fn choose_notepad_image() {
-    #[cfg(windows)]
     slint::Timer::single_shot(Duration::ZERO, || {
         let selected = APP.with(|slot| {
             let slot = slot.borrow();
@@ -642,6 +644,10 @@ impl App {
             // The board's pins take the look's colours.
             if self.board.is_some() { self.draw_board(); }
         }
+        if key == PreferenceKey::UpdateCheck {
+            update::set_enabled(next.update_check);
+            if !next.update_check && !self.state.updating { self.state.update = None; }
+        }
         if matches!(key, PreferenceKey::SyncMoment | PreferenceKey::SyncMinutes) {
             if let Some(drive) = drive::get() { drive.set_prefs(next.sync_moment, next.sync_minutes); }
         }
@@ -877,6 +883,12 @@ impl App {
         self.bar.set_entry_priority(view.priority);
         self.draw_menu(view.menu.clone(), view.context);
         self.draw_footer(&view);
+        // A newer J-TerminaL: a key of its own at the bottom left.
+        let update = self.state.update.as_ref().map_or_else(String::new, |release| format!("{} {}", texts::settings::tr(texts::update::KEY, self.state.language), release.version));
+        self.bar.set_update_label(update.into());
+        self.bar.set_update_busy(self.state.updating);
+        self.bar.set_update_tip(texts::settings::tr(texts::update::action(), self.state.language).into());
+        if self.state.update.is_some() { self.bar.set_icon_update(icon_image("download", self.bar.global::<Theme>().get_footer_icon_size(), scale)); }
         self.bar.set_line_count(view.rows.iter().map(|row| row.line + 1).max().unwrap_or(1) as i32);
         // The labels take only the room of the longest one shown, so the fields get the rest.
         let longest = view.rows.iter().map(|row| row.label.as_str()).max_by_key(|label| label.chars().count()).unwrap_or_default();
@@ -1557,6 +1569,33 @@ impl App {
         self.effect_with(effect, plain);
     }
 
+    /// Installs the newer J-TerminaL (`update.rs`): loaded meanwhile, then J-TerminaL quits for the setup. A portable
+    /// EXE gets the release's page instead.
+    fn install_update(&mut self) {
+        let Some(release) = self.state.update.clone() else { return };
+        let language = self.state.language;
+        if release.setup.is_none() || !update::installed() {
+            // Linux and macOS: this system's package straight to download; a portable EXE: the release's page.
+            let link = if cfg!(windows) { None } else { release.setup.clone() };
+            open_notepad_link(link.unwrap_or_else(|| release.page.clone()));
+            self.state.updating = false;
+            self.state.mail_status(texts::settings::tr(texts::update::PAGE, language).into(), false);
+            self.draw();
+            return;
+        }
+        std::thread::spawn(move || {
+            let result = update::install(&release);
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| match result {
+                Ok(()) => app.effect(form::Effect { quit: true, ..form::Effect::default() }),
+                Err(error) => {
+                    app.state.updating = false;
+                    app.state.mail_status(format!("{} {error}", texts::settings::tr(texts::update::FAILED, language)), true);
+                    app.draw();
+                }
+            }));
+        });
+    }
+
     fn effect_with(&mut self, effect: form::Effect, later: bool) {
         self.bar.invoke_dismiss_preview();
         if effect.turn_page && self.state.preferences.day_animation { page_turn::begin(&self.bar); }
@@ -1603,6 +1642,7 @@ impl App {
         if let Some(id) = effect.edit_tag { self.open_tag_editor(&id); }
         if effect.settings { self.show_settings(); }
         if let Some(id) = effect.mail_proposal { self.open_mail_review(id); }
+        if effect.update { self.install_update(); }
         if effect.hide { hide_bar(&self.bar); }
         if effect.hide_soon {
             self.hide_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(450), || with_bar(|bar| hide_bar(bar)));
@@ -1732,6 +1772,7 @@ fn present(bar: &Bar) {
         else{let effect = app.state.resumed();app.effect(effect);}
     }));
     release_opening_modifiers(bar.window());
+    if !bar.window().is_visible() { HAD_FOCUS.with(|had| had.set(false)); }
     if let Err(e) = bar.show() { eprintln!("J-TerminaL: Fenster: {e}"); return; }
     let centered = APP.with(|slot| slot.borrow().as_ref().is_some_and(|app| app.state.preferences.center_window));
     place_and_focus(bar, centered, 50);
@@ -2308,6 +2349,7 @@ fn connect(bar: &Bar) {
     }));
     bar.on_menu_choose(|index| with_app(|app| { let effect = app.state.menu_choose(index.max(0) as usize); app.effect(effect); }));
     bar.on_footer_create(|kind| with_app(|app| { let effect = app.state.create_in_day(kind.max(0) as usize); app.effect(effect); }));
+    bar.on_update_clicked(|| with_app(|app| { app.hide_timer.stop(); let effect = app.state.start_update(); app.effect(effect); }));
     bar.on_footer_action(|which| with_app(|app| {
         app.hide_timer.stop();
         let effect = match which {
@@ -2479,6 +2521,7 @@ fn connect(bar: &Bar) {
     }));
     bar.on_choice_clicked(|index| with_app(|app| { let effect = app.state.choice_click(index.max(0) as usize); app.effect(effect); }));
     bar.on_sentence_clicked(|slot, value| with_app(|app| { app.state.repeat_click(slot, value); app.draw(); }));
+    bar.on_clock_mouse(|minutes, steps| with_app(|app| { let effect = app.state.clock_mouse(minutes, steps); app.effect(effect); }));
     bar.on_edited(|text| with_app(|app| {
         app.hide_timer.stop();
         app.state.edited(&text);
@@ -2565,6 +2608,9 @@ fn main() {
                         .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
                 }
             };
+            // Linux and macOS: the windows paint their own frame there as well (the reminders are system notifications).
+            #[cfg(not(windows))]
+            let attributes = attributes.with_decorations(false);
             attributes
         })
         .select();
@@ -2653,7 +2699,10 @@ fn main() {
                 center_resized_window(&app.bar, app.state.preferences.center_window);
             }));
         }
-        if matches!(event, WindowEvent::Focused(false)) && !PICKING_IMAGE.with(|picking| picking.get()) {
+        if matches!(event, WindowEvent::Focused(true)) { HAD_FOCUS.with(|had| had.set(true)); }
+        // Only a focus it had is lost: X11 reports a loss before the first focus, and Wayland may not hand it over at
+        // all; the window would vanish at once.
+        if matches!(event, WindowEvent::Focused(false)) && HAD_FOCUS.with(|had| had.get()) && !PICKING_IMAGE.with(|picking| picking.get()) {
             slint::Timer::single_shot(Duration::ZERO, || with_app(|app| {
                 // A file dialog hands the focus back late: its focus loss arrives after the dialog closed.
                 if PICKING_IMAGE.with(|picking| picking.get()) || app.bar.window().with_winit_window(|w| w.has_focus()) == Some(true) { return; }
@@ -2703,6 +2752,17 @@ fn main() {
         if app.analysis.open && app.bar.window().is_visible() { app.refresh_analysis(); }
         if app.board.is_none() && !app.analysis.open && app.bar.window().is_visible() && !app.bar.get_dragging_dial() && !app.state.entry_shown() && app.state.notepad().is_none() && app.state.timers_running() { app.draw(); }
     })));
+    // Updates: only a release build looks (a build being worked on is never older than what is published), or one
+    // started with J_TERMINAL_UPDATE_CHECK set.
+    if !cfg!(debug_assertions) || std::env::var_os("J_TERMINAL_UPDATE_CHECK").is_some() {
+        update::start(preferences.update_check, |release| {
+            let _ = slint::invoke_from_event_loop(move || with_app(|app| {
+                if !app.state.preferences.update_check || app.state.updating { return; }
+                app.state.update = Some(release);
+                app.draw();
+            }));
+        });
+    }
     // Reminders come from here while the Journal app does not run; a test journal's always (it is not the app's).
     reminder::start(instance::socket(args.data.as_deref()) == instance::NAME);
     if show_now { with_bar(present); }
@@ -4278,6 +4338,20 @@ mod tests {
         assert_eq!(bar.get_menu_pick(), 1);
         send_key_combo(&bar, [K::Escape]);
         assert!(!bar.get_menu_open());
+        // A newer version: its key in the footer and the first line of the menu; while it loads, clicking does nothing.
+        assert_eq!(bar.get_update_label(), "");
+        with_app(|app| { app.state.update = Some(update::Release { version: "9.0.0".into(), setup: None, page: "https://example.test".into() }); app.draw(); });
+        assert_eq!(bar.get_update_label(), "Update 9.0.0");
+        capture(&bar, "footer-update");
+        with_app(|app| { let effect = app.state.toggle_app_menu(); app.effect(effect); });
+        assert_eq!(bar.get_menu_rows().row_data(0).unwrap().label.as_str(), texts::update::action()[0]);
+        send_key_combo(&bar, [K::Escape]);
+        with_app(|app| { app.state.updating = true; app.draw(); });
+        assert!(bar.get_update_busy());
+        bar.invoke_update_clicked();
+        assert_eq!(QUITS.with(|quits| quits.get()), 0, "Loading: no second start, no quitting.");
+        with_app(|app| { app.state.update = None; app.state.updating = false; app.draw(); });
+        assert_eq!(bar.get_update_label(), "");
 
         // F1 → Aktivitäten and Tageswerte: the app's settings of the checklist and the day values.
         send_key_combo(&bar, [K::F1]);
@@ -4924,11 +4998,13 @@ mod tests {
         // A left click opens the existing entry after the current draft is closed.
         let block = with_app_value(|app| app.state.view().calendar.layout.blocks.iter().find(|b| !b.fresh && b.y > m.head_h).cloned().unwrap());
         bar.invoke_cal_mouse(0, 0, block.x + 2.0, block.y + 2.0, false);
+        bar.invoke_cal_mouse(0, 2, block.x + 2.0, block.y + 2.0, false);
         with_app(|app| assert!(!app.state.editing_entry(), "The open draft is kept."));
         send_key_combo(&bar, [K::Escape]);
         assert!(!bar.get_entry_open());
         let block = with_app_value(|app| app.state.view().calendar.layout.blocks.iter().find(|b| !b.fresh && b.y > m.head_h).cloned().unwrap());
         bar.invoke_cal_mouse(0, 0, block.x + 2.0, block.y + 2.0, false);
+        bar.invoke_cal_mouse(0, 2, block.x + 2.0, block.y + 2.0, false);
         with_app(|app| assert!(app.state.editing_entry(), "Clicking a stored block opens it for editing."));
         send_key_combo(&bar, [K::Escape]);
         assert!(!bar.get_entry_open());

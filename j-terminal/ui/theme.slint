@@ -367,6 +367,11 @@ export global Theme {
     out property <length> footer-menu-size: 32px;
     out property <length> footer-menu-stroke: 1.5px;
     out property <length> footer-menu-line-gap: 2px;
+    // The footer's key for a newer J-TerminaL: the accent, faint behind, full on the words.
+    out property <color> update-fill: accent.with-alpha(0.16);
+    out property <color> update-fill-hover: accent.with-alpha(0.28);
+    out property <color> update-ink: nebula ? nebula-prompt : accent;
+    out property <length> update-pad: 8px;
     out property <duration> toast-duration: 3s;
     // The reminder cards at the bottom right of the screen (reminder.slint).
     out property <length> reminder-width: 360px;

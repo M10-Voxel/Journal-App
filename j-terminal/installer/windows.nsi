@@ -3,6 +3,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !ifndef PRODUCT
 !define PRODUCT "J-TerminaL"
 !endif
@@ -27,8 +28,17 @@ LangString CloseFirst ${LANG_ENGLISH} "Please quit J-TerminaL and retry."
 Section
   SetOutPath "$INSTDIR"
   File /oname=j-terminal.new.exe "${BINARY}"
+  ; J-TerminaL's own update starts this silently and quits meanwhile: wait up to 30 s for its file to be free.
+  StrCpy $R9 0
 retry:
   System::Call 'kernel32::MoveFileExW(w "$INSTDIR\j-terminal.new.exe", w "$INSTDIR\j-terminal.exe", i 1) i.r0'
+  ${If} $0 == 0
+  ${AndIf} ${Silent}
+  ${AndIf} $R9 < 150
+    IntOp $R9 $R9 + 1
+    Sleep 200
+    Goto retry
+  ${EndIf}
   ${If} $0 == 0
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseFirst)" /SD IDCANCEL IDRETRY retry
     Delete "$INSTDIR\j-terminal.new.exe"
@@ -44,6 +54,13 @@ retry:
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\j-terminal.exe"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${RUNKEY}" "${PRODUCT}" '"$INSTDIR\j-terminal.exe" --background'
+  ; /RUN (J-TerminaL's own update): the new version starts right away.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/RUN" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\j-terminal.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

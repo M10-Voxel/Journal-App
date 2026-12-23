@@ -16,6 +16,8 @@ pub enum Id {
     /// The chosen value of the day view (a rating, a scale) is taken away.
     ValueReset,
     NewTask, NewEvent, NewNote, Today, Notebook, Undo, Redo, Settings, Quit,
+    /// A newer J-TerminaL is installed (the menu at the bottom left, while there is one).
+    Update,
     MailInbox, MailProposal(usize), MailBack,
     /// The entry form.
     Save, SaveStay, Priority, Repeat, Plan, Description, Reminder, Icon, Discard,
@@ -51,6 +53,7 @@ impl Id {
                 Action::Description => "day-description",
                 Action::Tomorrow => "day-tomorrow",
                 Action::Plan => "day-plan",
+                Action::Repeat => "day-repeat",
                 Action::Back => "day-back",
                 Action::BackHere => "day-back-here",
                 Action::Delete => "day-remove",
@@ -68,7 +71,7 @@ impl Id {
             Id::Redo => "redo",
             Id::Settings => "settings",
             Id::Quit => "quit",
-            Id::MailInbox | Id::MailProposal(_) | Id::MailBack => return None,
+            Id::MailInbox | Id::MailProposal(_) | Id::MailBack | Id::Update => return None,
             Id::Save => "form-save",
             Id::SaveStay => "form-save-stay",
             Id::Priority => "form-priority",

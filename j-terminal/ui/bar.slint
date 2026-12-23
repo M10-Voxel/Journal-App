@@ -325,6 +325,8 @@ export component Bar inherits Window {
     in property <image> panel-icon;
     callback choice-clicked(int);
     callback sentence-clicked(int, int);
+    // The clock of the form with the mouse: the minutes (or the hours) clicked (steps 0) or turned with the wheel.
+    callback clock-mouse(bool, int);
     // The calendar beside the form
     in property <[CalBand]> cal-bands;
     in property <[CalTicket]> cal-tickets;
@@ -573,6 +575,12 @@ export component Bar inherits Window {
     in property <[FooterHint]> footer-hints;
     in property <bool> footer-date;
     in property <string> footer-menu-label;
+    // A newer J-TerminaL (empty: none): its key in the footer, what a click does, and whether it is being loaded.
+    in property <string> update-label;
+    in property <string> update-tip;
+    in property <bool> update-busy;
+    in property <image> icon-update;
+    callback update-clicked();
     callback app-menu-clicked();
     callback footer-action(int);
     callback open-settings();
@@ -1258,6 +1266,11 @@ export component Bar inherits Window {
                     border-radius: Theme.block-radius;
                     border-width: Theme.border-width; border-color: !root.clock-on-minutes ? Theme.field-focus : Theme.edge;
                     hours-text := Text { text: root.clock-hours; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.strong; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.ns-resize;
+                        clicked => { root.clock-mouse(false, 0); input.focus(); }
+                        scroll-event(event) => { if event.delta-y != 0px { root.clock-mouse(false, event.delta-y > 0px ? 1 : -1); } accept }
+                    }
                 }
                 Text { text: ":"; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.muted; vertical-alignment: center; }
                 Rectangle {
@@ -1266,6 +1279,11 @@ export component Bar inherits Window {
                     border-radius: Theme.block-radius;
                     border-width: Theme.border-width; border-color: root.clock-on-minutes ? Theme.field-focus : Theme.edge;
                     minutes-text := Text { text: root.clock-minutes; font-family: Theme.write-font; font-size: Theme.clock-size; color: Theme.strong; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.ns-resize;
+                        clicked => { root.clock-mouse(true, 0); input.focus(); }
+                        scroll-event(event) => { if event.delta-y != 0px { root.clock-mouse(true, event.delta-y > 0px ? 1 : -1); } accept }
+                    }
                 }
             }
             if root.panel-note != "": Text { text: root.panel-note; color: Theme.muted; font-size: Theme.small-size; }
@@ -1654,6 +1672,8 @@ export component Bar inherits Window {
         menu-open: root.menu-open && root.app-menu; menu-label: root.footer-menu-label;
         actions-open: (root.menu-open && !root.app-menu) || root.side-open;
         menu => { root.app-menu-clicked(); }
+        update-label: root.update-label; update-tip: root.update-tip; update-busy: root.update-busy; update-icon: root.icon-update;
+        update => { root.update-clicked(); }
         toast: root.notice; toast-is-error: root.notice-is-error;
         hints: root.footer-hints;
         create-icons: root.footer-create-icons;

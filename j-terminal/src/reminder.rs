@@ -7,6 +7,12 @@
 //! taking the keyboard, with the system's reminder sound. Only the mouse works on them: the title opens the day,
 //! "Erledigt" finishes a task, "10 Min. später" shows it again then (the wheel over it changes the minutes one by one),
 //! "Ausblenden" drops the card.
+//!
+//! On Linux and macOS (no Journal app there) they come as the system's own notifications instead (`native`): the
+//! desktop's notification service over D-Bus, the Notification Center on macOS. A click opens the day, "Erledigt"
+//! finishes a task, "10 Min. später" shows it again then.
+// The cards are Windows' way; elsewhere the system's notifications take their place.
+#![cfg_attr(not(windows), allow(dead_code))]
 use std::{cell::RefCell, time::Duration};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use journal_core::storage::{Reminder, Store};
@@ -170,19 +176,92 @@ fn check() {
             app.state.journal.as_mut().map(|journal| (collect(&mut journal.store, now), language))
         });
         match found {
-            Some((Ok((due, rest)), language)) if !due.is_empty() || rest > 0 => {
-                STATE.with(|state| if let Some(state) = state.borrow_mut().as_mut() {
-                    for reminder in due { push(&mut state.cards, reminder); }
-                    if rest > 0 { push(&mut state.cards, more(rest, language)); }
-                });
-                show(language);
-                chime();
-            }
+            Some((Ok((due, rest)), language)) if !due.is_empty() || rest > 0 => deliver(due, rest, language),
             Some((Err(error), _)) => eprintln!("J-TerminaL: Erinnerungen: {error}"),
             _ => {}
         }
     }
     schedule();
+}
+
+#[cfg(windows)]
+fn deliver(due: Vec<Reminder>, rest: usize, language: Language) {
+    STATE.with(|state| if let Some(state) = state.borrow_mut().as_mut() {
+        for reminder in due { push(&mut state.cards, reminder); }
+        if rest > 0 { push(&mut state.cards, more(rest, language)); }
+    });
+    show(language);
+    chime();
+}
+
+#[cfg(not(windows))]
+fn deliver(due: Vec<Reminder>, rest: usize, language: Language) {
+    for reminder in due { native::notify(reminder, language); }
+    if rest > 0 { native::notify(more(rest, language), language); }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+/// The buttons of a system notification: (its id, its label). `default` is the click on the notification itself.
+pub fn native_actions(reminder: &Reminder, language: Language) -> Vec<(&'static str, String)> {
+    let t = reminder_texts(language);
+    if reminder.kind == "info" { return Vec::new(); }
+    let mut actions = Vec::new();
+    // macOS reports the click on its own; a "default" button there would be an extra one.
+    if !cfg!(target_os = "macos") { actions.push(("default", t.open.to_string())); }
+    if reminder.kind == "task" { actions.push(("done", t.done.to_string())); }
+    actions.push(("later", format!("{SNOOZE_DEFAULT} {}", t.later)));
+    actions
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+/// What a notification's answer (its action id) does; `None` when it was only closed.
+fn native_choice(action: &str) -> Option<Action> {
+    match action {
+        "default" => Some(Action::Open),
+        "done" => Some(Action::Done),
+        "later" => Some(Action::Snooze),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    use super::*;
+
+    /// Shows `reminder` and waits (on a thread of its own) for the answer, which is then carried out on the UI thread.
+    pub fn notify(reminder: Reminder, language: Language) {
+        let spawned = std::thread::Builder::new().name("reminder".into()).spawn(move || {
+            #[cfg(target_os = "macos")]
+            { let _ = notify_rust::set_application(BUNDLE); }
+            let title = if reminder.kind == "info" { "J-TerminaL".to_string() } else { plain(&reminder.text, language) };
+            let body = if reminder.kind == "info" { reminder.text.clone() } else { describe(&reminder, Local::now().date_naive(), language) };
+            let mut notification = notify_rust::Notification::new();
+            notification.appname("J-TerminaL").summary(&title).body(&body);
+            for (id, label) in native_actions(&reminder, language) { notification.action(id, &label); }
+            #[cfg(target_os = "macos")]
+            notification.sound_name("default");
+            #[cfg(not(target_os = "macos"))]
+            {
+                use notify_rust::{Hint, Timeout, Urgency};
+                // Stays until answered, as the cards on Windows; the desktop's own reminder sound.
+                notification.icon("appointment-soon").timeout(Timeout::Never).urgency(Urgency::Critical)
+                    .hint(Hint::Category("reminder".into())).sound_name("message-new-instant");
+            }
+            match notification.show() {
+                Ok(handle) => handle.wait_for_action(|action| {
+                    let Some(action) = native_choice(action) else { return };
+                    let reminder = reminder.clone();
+                    let _ = slint::invoke_from_event_loop(move || perform(reminder, action, SNOOZE_DEFAULT));
+                }),
+                Err(e) => eprintln!("J-TerminaL: Erinnerung: {e}"),
+            }
+        });
+        if let Err(e) = spawned { eprintln!("J-TerminaL: Erinnerung: {e}"); }
+    }
+
+    /// The bundle's identifier (`installer/macos/Info.plist`); the Notification Center shows its name and icon.
+    #[cfg(target_os = "macos")]
+    const BUNDLE: &str = "de.journal.jterminal";
 }
 
 fn language() -> Language { crate::with_app_value(|app| app.state.language) }
@@ -309,11 +388,15 @@ fn act(index: i32, action: Action) {
     let language = language();
     show(language);
     if card.info() { return; }
-    let reminder = card.reminder;
+    perform(card.reminder, action, card.snooze);
+}
+
+/// Carries out a card's or a notification's answer.
+fn perform(reminder: Reminder, action: Action, snooze: i32) {
     match action {
         Action::Dismiss => {}
         Action::Snooze => {
-            let until = Local::now().naive_local() + chrono::Duration::minutes(i64::from(card.snooze));
+            let until = Local::now().naive_local() + chrono::Duration::minutes(i64::from(snooze));
             crate::with_app(|app| if let Some(journal) = app.state.journal.as_mut() {
                 if let Err(e) = journal.store.snooze_reminder(&reminder.id, &reminder.due, until) { eprintln!("J-TerminaL: Erinnerung: {e}"); }
             });
@@ -352,6 +435,21 @@ mod tests {
         assert_eq!(describe(&late, d("2026-10-30"), Language::En), "Event · Sat 31.10. · missed");
         late.snoozed = true;
         assert_eq!(describe(&late, d("2026-10-31"), Language::De), "Ereignis · erneut");
+    }
+
+    #[test]
+    fn system_notifications_offer_open_done_and_later() {
+        let ids = |kind: &str| native_actions(&reminder("a", kind, "2026-11-23", None, None), Language::De).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let open: &[&str] = if cfg!(target_os = "macos") { &[] } else { &["default"] };
+        assert_eq!(ids("task"), [open, &["done", "later"]].concat());
+        assert_eq!(ids("event"), [open, &["later"]].concat(), "Only tasks are finished.");
+        assert!(ids("info").is_empty(), "The note about more missed ones only informs.");
+        let labels = native_actions(&reminder("a", "task", "2026-11-23", None, None), Language::En);
+        assert_eq!(labels.last().unwrap().1, "10 min later");
+        assert!(matches!(native_choice("default"), Some(Action::Open)));
+        assert!(matches!(native_choice("done"), Some(Action::Done)));
+        assert!(matches!(native_choice("later"), Some(Action::Snooze)));
+        assert!(native_choice("__closed").is_none());
     }
 
     #[test]
@@ -410,6 +508,26 @@ mod tests {
         assert_eq!(again.iter().map(|r| (plain(&r.text, Language::De), r.snoozed)).collect::<Vec<_>>(), [("five".to_string(), true)]);
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    /// For checking the notifications by hand: `J_TERMINAL_REMINDER_FIXTURE=<folder> cargo test reminder_fixture --
+    /// --ignored` makes a test journal there with a task due two minutes later; then start with `--data <folder>`.
+    #[test]
+    #[ignore]
+    fn reminder_fixture() {
+        let Some(folder) = std::env::var_os("J_TERMINAL_REMINDER_FIXTURE") else { return };
+        let folder = std::path::PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&folder.join(journal_core::vault::DB)).unwrap();
+        let due = Local::now().naive_local() + chrono::Duration::minutes(2);
+        let mut day = store.load(&due.format("%Y-%m-%d").to_string()).unwrap();
+        let mut entry: journal_core::storage::Entry = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(), "kind": "task", "text": "**Testaufgabe** anrufen", "done": false, "cancelled": false,
+            "priority": false, "time": due.format("%H:%M").to_string(), "reminder": true,
+        })).unwrap();
+        entry.reminder_before = 0;
+        day.entries.push(entry);
+        store.save(day).unwrap();
     }
 
     #[cfg(windows)]

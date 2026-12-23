@@ -1,6 +1,8 @@
 //! The Google sign-in and the device key, in the same files as the Journal app (`src-tauri/src/drive.rs`): both in the
 //! app's data folder (Tauri's `app_data_dir`, `%APPDATA%\de.journal.local`), protected by Windows for this user (DPAPI).
 //! With the app installed and connected, J-TerminaL uses its connection and key; connected here, the app finds them.
+//! On Linux and macOS (where the Journal app does not run) the files are sealed with AES-GCM under a key of their own,
+//! kept in the system keychain (macOS Keychain, the Secret Service of GNOME/KDE on Linux): signed in per device.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -116,7 +118,66 @@ pub fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-pub fn protect(_: &[u8], _: bool) -> Result<Vec<u8>> { Err("Der geschützte Zugangsspeicher ist derzeit nur unter Windows verfügbar".into()) }
+pub fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+    let key = keychain_key(encrypt)?.ok_or("Die Zugangsdaten gehören zu einem anderen Schlüsselbund und lassen sich hier nicht entsperren")?;
+    if encrypt { seal(&key, bytes) } else { open(&key, bytes) }
+}
+
+/// The sealing key from the system keychain; made (only when something is to be sealed) when there is none yet.
+#[cfg(not(windows))]
+fn keychain_key(make: bool) -> Result<Option<[u8; 32]>> {
+    use base64::Engine;
+    // Tests never touch the system's keychain.
+    if cfg!(test) { return Ok(Some([0x5a; 32])); }
+    let unavailable = |e: keyring::Error| format!("Der Schlüsselbund des Systems ist nicht erreichbar: {e}");
+    let entry = keyring::Entry::new(journal_core::vault::IDENTIFIER, KEYCHAIN_USER).map_err(unavailable)?;
+    match entry.get_password() {
+        Ok(text) => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text.trim()).map_err(|_| "Schlüssel im Schlüsselbund ist beschädigt")?;
+            Ok(Some(bytes.try_into().map_err(|_| "Schlüssel im Schlüsselbund ist beschädigt")?))
+        }
+        Err(keyring::Error::NoEntry) if make => {
+            let mut key = [0u8; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key).map_err(|_| "Kein Zufall verfügbar")?;
+            entry.set_password(&base64::engine::general_purpose::STANDARD.encode(key)).map_err(unavailable)?;
+            Ok(Some(key))
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(unavailable(e)),
+    }
+}
+
+#[cfg(not(windows))]
+const KEYCHAIN_USER: &str = "j-terminal-drive";
+/// Marks a sealed file (and its format) before the nonce and the AES-GCM text.
+#[cfg_attr(windows, allow(dead_code))]
+const SEALED: &[u8] = b"JT-SEAL1";
+
+/// AES-256-GCM with a fresh nonce: `SEALED`, the nonce, then text and tag.
+#[cfg_attr(windows, allow(dead_code))]
+fn seal(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+    let failed = |_| "Zugangsdaten konnten nicht verschlüsselt werden".to_string();
+    let sealing = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(failed)?);
+    let mut nonce = [0u8; NONCE_LEN];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(failed)?;
+    let mut text = bytes.to_vec();
+    sealing.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(SEALED), &mut text).map_err(failed)?;
+    Ok([SEALED, &nonce, &text].concat())
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn open(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+    let broken = || "Gespeicherte Zugangsdaten sind beschädigt oder gehören zu einem anderen Schlüssel".to_string();
+    let rest = bytes.strip_prefix(SEALED).filter(|rest| rest.len() >= NONCE_LEN).ok_or_else(broken)?;
+    let (nonce, text) = rest.split_at(NONCE_LEN);
+    let opening = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| broken())?);
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| broken())?;
+    let mut text = text.to_vec();
+    let plain = opening.open_in_place(nonce, Aad::from(SEALED), &mut text).map_err(|_| broken())?;
+    Ok(plain.to_vec())
+}
 
 /// Puts `text` on the clipboard (copying the device key).
 #[cfg(windows)]
@@ -144,10 +205,39 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
     }
 }
 
+/// Linux and macOS: the clipboard stays with this process (X11/Wayland hand it out on request), so it is kept.
 #[cfg(not(windows))]
-pub fn copy_to_clipboard(_: &str) -> Result<()> { Err("Zwischenablage nicht verfügbar.".into()) }
+pub fn copy_to_clipboard(text: &str) -> Result<()> {
+    use std::sync::{Mutex, OnceLock};
+    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
+    let failed = |_| "Zwischenablage nicht verfügbar.".to_string();
+    let mut clipboard = CLIPBOARD.get_or_init(|| Mutex::new(None)).lock().map_err(|_| "Zwischenablage nicht verfügbar.".to_string())?;
+    if clipboard.is_none() { *clipboard = Some(arboard::Clipboard::new().map_err(failed)?); }
+    clipboard.as_mut().map_or(Ok(()), |clipboard| clipboard.set_text(text).map_err(failed))
+}
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+mod sealing {
+    use super::*;
+
+    #[test]
+    fn sealed_bytes_open_only_with_their_key() {
+        let key = [7u8; 32];
+        let sealed = seal(&key, b"refresh-token").unwrap();
+        assert!(sealed.starts_with(SEALED));
+        assert!(!sealed.windows(13).any(|part| part == b"refresh-token"), "Never in plain text.");
+        assert_ne!(sealed, seal(&key, b"refresh-token").unwrap(), "A fresh nonce each time.");
+        assert_eq!(open(&key, &sealed).unwrap(), b"refresh-token");
+        assert!(open(&[8u8; 32], &sealed).is_err());
+        let mut changed = sealed.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(open(&key, &changed).is_err());
+        assert!(open(&key, b"JT-SEAL1short").is_err());
+        assert!(open(&key, b"plain").is_err());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

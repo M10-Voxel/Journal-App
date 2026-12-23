@@ -113,6 +113,12 @@ pub const GROUPS: &[Group] = &[
         OptionText { key: Keycaps, title: ["Tastenkürzel in der Fußzeile", "Shortcut hints in the footer"],
             detail: ["Zeigt neben jeder Aktion die zugehörigen Tasten.", "Show the assigned keys beside each action."], choices: &[] },
     ] },
+    Group { page: Page::General, heading: ["Updates", "Updates"], options: &[
+        OptionText { key: UpdateCheck, title: ["Nach Updates suchen", "Check for updates"],
+            detail: ["Fragt kurz nach dem Start und dann alle 6 Stunden bei GitHub nach einer neuen Version. Ist eine da, steht unten links „Update“; ein Klick installiert sie und startet J-TerminaL neu.",
+                "Asks GitHub for a new version shortly after starting and then every 6 hours. When there is one, “Update” shows at the bottom left; a click installs it and restarts J-TerminaL."],
+            choices: &[] },
+    ] },
     Group { page: Page::General, heading: ["Öffnen", "Opening"], options: &[
         OptionText { key: StartView, title: ["Startansicht", "Opening view"],
             detail: ["Wähle die Ansicht für den nächsten Aufruf. Ein offener Entwurf bleibt erhalten.", "Choose the view shown when you open the terminal. An open draft is preserved."],

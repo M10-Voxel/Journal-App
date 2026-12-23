@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=J-TerminaL
+Comment=Schnelles Eintragen und Nachsehen im Journal, nur per Tastatur
+Comment[en]=Quick journal entries and lookups, keyboard only
+Exec=j-terminal
+Icon=x-office-calendar
+Terminal=false
+Categories=Office;Calendar;Utility;
+StartupNotify=false

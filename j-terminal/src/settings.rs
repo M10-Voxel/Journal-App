@@ -145,6 +145,8 @@ pub struct Preferences {
     /// The tickets of the next events above the calendar, in every look (the key is from when only Nebula had them).
     #[serde(rename = "nebula-tickets")]
     pub tickets: bool,
+    /// F1 → Allgemein → Updates: J-TerminaL looks for a newer release on GitHub by itself (`update.rs`).
+    pub update_check: bool,
 }
 
 impl Default for Preferences {
@@ -155,7 +157,7 @@ impl Default for Preferences {
             notepad_width: None, notepad_wide: false, reopen_stay: false, reopen_after: 5, reopen_minutes: true, orientation: Orientation::Auto, day_pages: false, day_animation: true,
             features: crate::features::Features::default(), features_set: false,
             sync_moment: crate::drive::schedule::Moment::Manual, sync_minutes: crate::drive::schedule::DEFAULT_MINUTES,
-            look: Look::Raycast, nebula_color: None, tickets: true }
+            look: Look::Raycast, nebula_color: None, tickets: true, update_check: true }
     }
 }
 
@@ -217,6 +219,7 @@ impl Preferences {
             K::Reopen => Switch(&mut self.reopen_stay),
             K::ReopenAfter => Amount { value: &mut self.reopen_after, bounds: 1..=999, unit: Some(K::ReopenUnit) },
             K::ReopenUnit => Switch(&mut self.reopen_minutes),
+            K::UpdateCheck => Switch(&mut self.update_check),
             // F1 → Arbeitsfläche
             K::ParseTitles => Switch(&mut self.parse_titles),
             K::WeekNumbers => Switch(&mut self.week_numbers),
@@ -663,7 +666,7 @@ mod tests {
         // On its page the group says only its own name.
         let general = rows(&Location::default(), &Preferences::default(), &bindings, Language::De);
         let headings: Vec<_> = general.iter().filter(|row| !row.heading.is_empty()).map(|row| row.heading.as_str()).collect();
-        assert_eq!(headings, ["Design", "Fenster", "Darstellung", "Öffnen"]);
+        assert_eq!(headings, ["Design", "Fenster", "Darstellung", "Updates", "Öffnen"]);
     }
 
     #[test]

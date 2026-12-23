@@ -10,6 +10,7 @@ pub mod tags;
 pub mod analysis;
 pub mod sync;
 pub mod calendar;
+pub mod update;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language { De, En }
@@ -576,6 +577,8 @@ pub struct DayTexts {
     pub clock_end: &'static str,
     pub clock_day: &'static str,
     pub plan: &'static str,
+    /// The entry's repetition, edited in the form's sentence (Alt+W).
+    pub repeat: &'static str,
     pub plan_on: &'static str,
     pub plan_on_days: &'static str,
     pub jump: &'static str,
@@ -662,6 +665,7 @@ const DAY_DE: DayTexts = DayTexts {
     clock_end: "Ende",
     clock_day: "Tag",
     plan: "Planen",
+    repeat: "Wiederholen …",
     plan_on: "Planen auf %s",
     plan_on_days: "Auf %d Tage planen",
     jump: "Zum geplanten Tag",
@@ -748,6 +752,7 @@ const DAY_EN: DayTexts = DayTexts {
     clock_end: "End",
     clock_day: "day",
     plan: "Plan",
+    repeat: "Repeat …",
     plan_on: "Plan for %s",
     plan_on_days: "Plan for %d days",
     jump: "Go to the planned day",
@@ -847,6 +852,8 @@ pub struct ReminderTexts {
     /// After the minutes: "10 Min. später".
     pub later: &'static str,
     pub dismiss: &'static str,
+    /// The system notification's click (Linux, macOS): opens the day.
+    pub open: &'static str,
     /// `%n` is the number of further missed reminders.
     pub more_one: &'static str,
     pub more_many: &'static str,
@@ -855,7 +862,7 @@ pub struct ReminderTexts {
 const REMINDERS_DE: ReminderTexts = ReminderTexts {
     task: "Aufgabe", event: "Ereignis", again: "erneut", missed: "verpasst", untitled: "Ohne Text",
     weekdays: ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."],
-    done: "Erledigt", later: "Min. später", dismiss: "Ausblenden",
+    done: "Erledigt", later: "Min. später", dismiss: "Ausblenden", open: "Öffnen",
     more_one: "Noch %n weitere verpasste Erinnerung – im Journal an ihrem Tag.",
     more_many: "Noch %n weitere verpasste Erinnerungen – im Journal an ihren Tagen.",
 };
@@ -863,7 +870,7 @@ const REMINDERS_DE: ReminderTexts = ReminderTexts {
 const REMINDERS_EN: ReminderTexts = ReminderTexts {
     task: "Task", event: "Event", again: "again", missed: "missed", untitled: "No text",
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-    done: "Completed", later: "min later", dismiss: "Dismiss",
+    done: "Completed", later: "min later", dismiss: "Dismiss", open: "Open",
     more_one: "%n more missed reminder – in the journal on its day.",
     more_many: "%n more missed reminders – in the journal on their days.",
 };

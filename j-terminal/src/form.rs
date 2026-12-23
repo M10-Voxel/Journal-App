@@ -267,6 +267,8 @@ pub struct Effect {
     /// The settings window is to open.
     pub settings: bool,
     pub mail_proposal: Option<String>,
+    /// The newer J-TerminaL is to be installed (`update.rs`).
+    pub update: bool,
     /// The search bar gets this text.
     pub search: Option<String>,
     pub search_cursor: Option<usize>,
@@ -276,6 +278,31 @@ pub struct Effect {
     /// The text of the line written in the day view (`Pane::DayEdit`) or of the panel's input (`Pane::SideText`).
     pub day_text: Option<String>,
 }
+
+/// An entry of the calendar held with the left button. Moved a few pixels it is dragged: to another day (up and down)
+/// and, with a time, to another time (left and right, in quarter hours); let go it is moved there as the app's calendar
+/// does (`Store::move_calendar_entry`). Let go without moving it opens, as a click.
+#[derive(Clone, Debug)]
+struct EntryDrag {
+    index: usize,
+    id: String,
+    /// The day it is stored on, the day it was taken at, and the minute there (none: on the day column).
+    from: NaiveDate,
+    grabbed: NaiveDate,
+    minute: Option<u32>,
+    x: f32,
+    y: f32,
+    /// Its time and end (minutes from midnight of `from`; the end may be on a later day).
+    time: Option<u32>,
+    end: Option<u32>,
+    moved: bool,
+    /// Where it would go now: the day, its time and end.
+    target: (NaiveDate, Option<u32>, Option<u32>),
+    layout: (Layout, Metrics),
+}
+
+/// Moved this far (pixels) a press on an entry becomes a drag.
+const DRAG_START: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane { Search, Entry,
@@ -368,6 +395,14 @@ pub struct Form {
     /// The actions behind Strg+K, while open.
     pub menu: Option<actions::Menu>,
     mail_proposals: Vec<journal_core::mail_review::Candidate>,
+    /// A newer J-TerminaL on GitHub (`update.rs`), and whether it is being installed now.
+    pub update: Option<crate::update::Release>,
+    pub updating: bool,
+    /// The form was opened from the day view on an entry's repetition (Alt+W): Enter saves it and goes back there, Esc
+    /// goes back without it.
+    repeat_return: bool,
+    /// An entry of the calendar being dragged.
+    entry_drag: Option<EntryDrag>,
     /// Creating was tried: a missing title is named from now on.
     tried: bool,
     last_saved: Option<Saved>,
@@ -579,7 +614,7 @@ impl Form {
             pick: 0, editor: Editor::default(), menu: None, tried: false, last_saved: None, status: None, flash: None,
             metrics: Metrics::default(), options: None, options_backup: Values::default(), cal_top: repeat::shift(today, -1), cal_offset: 0.0, cal_target: None,
             cal_open: BTreeSet::from([today]), cal_clicked: None, mark: None, mark_layout: None, shown_layout: Layout::default(), shown_entries: Vec::new(), shown_items: Vec::new(), shown_metrics: Metrics::default(),
-            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), mail_proposals: Vec::new(), editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
+            board_scopes: None, fixed_clock: true, clock_ms: 0, kind_chosen: false, entry_open: false, hits: Vec::new(), mail_proposals: Vec::new(), update: None, updating: false, repeat_return: false, entry_drag: None, editing: None, search: String::new(), search_cursor: 0, command_selected: 0, notepad: None, suspended_notes: Vec::new(), values_page: false, zoom_days: 1.0, zoom_hours: 1.0, pan: 0.0, view_day: None, browse: None, view: crate::features::View::Day, cal_selected: BTreeSet::new(), pane: DayPane::default(),
             templates: Default::default(), template: None, fill: None, fill_epoch: 0, from_template: false, tag_edit: None, applying: None, icons_all: false, notes_list: Default::default(), notes_query: String::new(), notes_query_set: None }
     }
 
@@ -888,6 +923,7 @@ impl Form {
     /// `/Entry`: the entry form opens under the search bar, with the cursor in the title.
     fn open_entry(&mut self) -> Effect {
         self.entry_open = true;
+        self.repeat_return = false;
         self.search.clear();
         self.hits.clear();
         self.status = None;
@@ -898,6 +934,7 @@ impl Form {
     /// The form closes and what was in it is dropped; the search bar has the keyboard again.
     fn close_entry(&mut self) -> Effect {
         self.entry_open = false;
+        self.repeat_return = false;
         self.editing = None;
         self.template = None;
         self.fill = None;
@@ -1773,6 +1810,7 @@ impl Form {
     // ----- Keys -----
 
     pub fn key(&mut self, key: Key, mods: Mods) -> Effect {
+        if key == Key::Escape && self.cancel_entry_drag() { return Effect::default(); }
         if key == Key::Focus { return self.toggle_calendar(); }
         if key == Key::CalendarMode { return self.toggle_calendar_mode(); }
         if let Some(Options::GoToDate(cursor)) = self.options {
@@ -1871,10 +1909,20 @@ impl Form {
     }
 
     /// A click on a field (or the title in the top line): it gets the keyboard.
+    /// A click on a field: it gets the keyboard. A pure choice (tag, icon, reminder, days to plan on) opens its options
+    /// at once; one that is also typed into (the date, the times, the repetition) opens them with a second click. A click
+    /// on the field whose options are open closes them, keeping what was chosen.
     pub fn click_field(&mut self, index: usize) -> Effect {
         if index >= FIELDS.len() || !self.entry_open { return Effect::default(); }
+        let field = FIELDS[index];
+        let was_open = self.options.is_some() && index == self.active;
         if self.options.is_some() { self.options = None; self.refresh_text(); }
-        if FIELDS[index] == Field::Plan { let effect = self.open_options(Field::Plan); return Effect { focus: Some(Pane::Entry), ..effect }; }
+        let opens = match field {
+            Field::Plan | Field::Tag | Field::Icon | Field::Reminder => !was_open,
+            Field::Day | Field::Start | Field::End | Field::Repeat => !was_open && index == self.active,
+            _ => false,
+        };
+        if opens { let effect = self.open_options(field); return Effect { focus: Some(Pane::Entry), ..effect }; }
         if index == self.active { return Effect { focus: Some(Pane::Entry), ..Effect::default() }; }
         if let Err(error) = self.commit() { self.status = Some((error, true)); return Effect::default(); }
         self.status = None;
@@ -1925,6 +1973,34 @@ impl Form {
         self.move_field(delta)
     }
 
+    /// The day view's Alt+W: the entry opens in the form with the sentence of its repetition.
+    fn edit_repeat(&mut self, date: NaiveDate, id: &str) -> Effect {
+        let effect = self.edit_hit(date, id);
+        if self.editing.is_none() { return Effect { focus: Some(Pane::Day), ..effect }; }
+        self.repeat_return = true;
+        let options = self.open_options(Field::Repeat);
+        Effect { focus: Some(Pane::Entry), text: options.text.or(effect.text), ..effect }
+    }
+
+    /// Enter in the repetition opened from the day view: saved (as Strg+Enter, asking how far for a series), then back
+    /// to the day view. Unchanged it only goes back.
+    fn finish_repeat(&mut self) -> Effect {
+        self.options = None;
+        self.refresh_text();
+        let rule_of = |entry: &journal_core::storage::Entry| entry.repeat.as_ref().and_then(|r| r.rule.clone()).and_then(|r| serde_json::from_value::<repeat::Rule>(r).ok());
+        if self.editing.as_ref().is_some_and(|(_, entry)| rule_of(entry) == self.v.rule) { return self.leave_repeat(); }
+        let effect = self.save(false);
+        // Not saved (a problem is shown, or the actions ask how far): the form stays.
+        if self.entry_open { return effect; }
+        self.repeat_return = false;
+        Effect { focus: Some(Pane::Day), ..effect }
+    }
+
+    fn leave_repeat(&mut self) -> Effect {
+        let effect = self.close_entry();
+        Effect { focus: Some(Pane::Day), ..effect }
+    }
+
     /// Esc: the values from before the options came back; the field stays.
     fn cancel_options(&mut self) -> Effect {
         self.options = None;
@@ -1952,6 +2028,8 @@ impl Form {
             Some(Options::Repeat) => {
                 let base = self.v.days.iter().next().copied().unwrap_or(self.today);
                 let act = match (key, mods.shift) {
+                    (Key::Enter, _) if self.repeat_return => return self.finish_repeat(),
+                    (Key::Escape, _) if self.repeat_return => { self.cancel_options(); return self.leave_repeat(); }
                     (Key::Enter, _) => return self.take_options(1),
                     (Key::Tab, shift) => return self.take_options(if shift { -1 } else { 1 }),
                     (Key::Escape, _) => return self.cancel_options(),
@@ -1999,6 +2077,22 @@ impl Form {
     }
 
     // ----- The clock -----
+
+    /// The clock with the mouse: a click on the hours or the minutes gives them the arrows; the wheel over one turns it
+    /// (`steps` up is later).
+    pub fn clock_mouse(&mut self, minutes: bool, steps: i32) -> Effect {
+        let Some(Options::Clock(mut clock)) = self.options.clone() else { return Effect::default() };
+        clock.minutes = minutes;
+        clock.typed.clear();
+        self.options = Some(Options::Clock(clock.clone()));
+        let key = if steps > 0 { Key::Up } else { Key::Down };
+        let mut effect = Effect::default();
+        for _ in 0..steps.unsigned_abs().min(60) {
+            let Some(Options::Clock(clock)) = self.options.clone() else { break };
+            effect = self.clock_key(clock, key, Mods::default());
+        }
+        Effect { focus: Some(Pane::Entry), ..effect }
+    }
 
     fn clock_key(&mut self, mut clock: Clock, key: Key, mods: Mods) -> Effect {
         let field_value = |form: &Form| if clock.end { form.v.end } else { form.v.start };
@@ -2288,12 +2382,27 @@ impl Form {
             }
             return Effect::default();
         }
+        if self.entry_drag.is_some() { return self.drag_entry(kind, x, y); }
+        // The date's options open (the calendar is the picker): a click takes the day, on the hours also the time (in
+        // quarter hours), as Enter would.
+        if let (0, 0, Some(Options::Calendar(mut cursor))) = (button, kind, self.options.clone()) {
+            match calendar::spot(&self.shown_layout, &m, x, y) {
+                calendar::Spot::Nothing => return Effect::default(),
+                calendar::Spot::Item(_, day) | calendar::Spot::Side(day) => { cursor.day = day; cursor.hours = false; }
+                calendar::Spot::Time(day, minute) => { cursor.day = day; cursor.hours = true; cursor.minute = (minute / 15 * 15).min(1440 - 15); }
+            }
+            cursor.anchor = None;
+            self.options = Some(Options::Calendar(cursor));
+            self.sync_options();
+            let effect = self.take_options(1);
+            return Effect { focus: Some(Pane::Entry), ..effect };
+        }
         if button == 0 {
             if kind != 0 { return Effect::default(); }
             let day = match calendar::spot(&self.shown_layout, &m, x, y) {
                 calendar::Spot::Nothing => return Effect::default(),
-                calendar::Spot::Item(index, _) if !shift => {
-                    return self.open_calendar_entry(index);
+                calendar::Spot::Item(index, day) if !shift => {
+                    return if self.grab_entry(index, day, x, y) { Effect::default() } else { self.open_calendar_entry(index) };
                 }
                 calendar::Spot::Item(_, day) | calendar::Spot::Side(day) | calendar::Spot::Time(day, _) => day,
             };
@@ -2334,6 +2443,76 @@ impl Form {
             }
         }
     }
+
+    /// A press on an entry of the calendar: it is held, to be dragged or (let go at once) opened. False: it cannot be
+    /// moved (a trace, a mail, nothing stored) and opens as before.
+    fn grab_entry(&mut self, index: usize, day: NaiveDate, x: f32, y: f32) -> bool {
+        if self.notepad_modal() || self.pane.edit.is_some() || self.pane.side.is_some() || self.journal.is_none() { return false; }
+        let Some(entry) = self.calendar_preview_entry(index).filter(|entry| entry.plan.is_none()).cloned() else { return false };
+        let Some((from, _)) = self.shown_entries.get(index).cloned().flatten() else { return false };
+        let m = self.shown_metrics;
+        let time = entry.time.as_deref().and_then(crate::day_ops::minutes);
+        let end = entry.end.as_deref().and_then(crate::day_ops::minutes);
+        self.entry_drag = Some(EntryDrag { index, id: entry.id, from, grabbed: day, minute: (x >= m.time_x()).then(|| m.minute_at(x)), x, y,
+            time, end, moved: false, target: (from, time, end), layout: (self.shown_layout.clone(), m) });
+        true
+    }
+
+    /// The held entry follows the pointer (`kind` 1) or is let go (2): moved there, or opened when it did not move.
+    fn drag_entry(&mut self, kind: i32, x: f32, y: f32) -> Effect {
+        let Some(mut drag) = self.entry_drag.take() else { return Effect::default() };
+        if kind == 2 {
+            if !drag.moved { return self.open_calendar_entry(drag.index); }
+            return self.drop_entry(&drag);
+        }
+        if kind != 1 { self.entry_drag = Some(drag); return Effect::default(); }
+        if !drag.moved && (x - drag.x).hypot(y - drag.y) < DRAG_START { self.entry_drag = Some(drag); return Effect::default(); }
+        drag.moved = true;
+        let (layout, m) = &drag.layout;
+        // Off the days (over the head): the day stays where it was.
+        let day = calendar::day_at(layout, y).filter(|_| y >= m.head_h).unwrap_or_else(|| repeat::shift(drag.grabbed, repeat::days_between(drag.from, drag.target.0)));
+        let days = repeat::days_between(drag.grabbed, day);
+        drag.target = match drag.time {
+            // With a time: on the hours it moves by the minutes the pointer moved (in quarter hours); on the day column
+            // only the day changes.
+            Some(time) => {
+                let minutes = match (drag.minute, x >= m.time_x()) {
+                    (Some(at), true) => i64::from(m.minute_at(x)) - i64::from(at),
+                    _ => 0,
+                };
+                let start = (days * 1440 + i64::from(time) + minutes).div_euclid(15) * 15;
+                let (offset, start) = (start.div_euclid(1440), start.rem_euclid(1440) as u32);
+                let end = drag.end.map(|end| start + end.saturating_sub(time));
+                (repeat::shift(drag.from, offset), Some(start), end)
+            }
+            None => (repeat::shift(drag.from, days), None, None),
+        };
+        self.entry_drag = Some(drag);
+        Effect::default()
+    }
+
+    /// Let go somewhere else: moved in one step of the shared history (Strg+Z takes it back).
+    fn drop_entry(&mut self, drag: &EntryDrag) -> Effect {
+        use crate::texts::calendar as words;
+        let (to, time, end) = drag.target;
+        if (to, time, end) == (drag.from, drag.time, drag.end) { return Effect::default(); }
+        let clock = |minutes: u32| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        let language = self.language;
+        let Some(journal) = &mut self.journal else { return Effect::default() };
+        match journal.store.move_calendar_entry(&drag.id, &drag.from.to_string(), &to.to_string(), time.map(clock), end.map(clock)) {
+            Ok(_) => {
+                if let Some(snapshot) = &mut self.snapshot { let _ = snapshot.reload(&journal.store); }
+                self.last_saved = None;
+                let when = format!("{}{}", repeat::format_occurrence(to, language), time.map(|t| format!(" {}", clock(t))).unwrap_or_default());
+                self.status = Some((words::tr(words::MOVED, language).replace("%s", &when), false));
+            }
+            Err(error) => self.status = Some((format!("{} {error}", words::tr(words::MOVE_FAILED, language)), true)),
+        }
+        Effect::default()
+    }
+
+    /// Esc while an entry is dragged: it stays where it was.
+    pub fn cancel_entry_drag(&mut self) -> bool { self.entry_drag.take().is_some() }
 
     pub fn open_calendar_entry(&mut self, index: usize) -> Effect {
         let Some((date, id)) = self.shown_entries.get(index).and_then(Clone::clone) else { return Effect::default(); };
@@ -2788,6 +2967,7 @@ impl Form {
             return Effect { focus: Some(Pane::Menu), ..Effect::default() };
         }
         if let Some(day) = out.go_to { self.show_day(day); let out = self.with_pane(|pane, cx| pane.enter(cx)); return self.pane_effect(out); }
+        if let Some((date, id)) = out.repeat.clone() { return self.edit_repeat(date, &id); }
         let edit_tag = out.edit_tag.clone();
         let focus = if out.to_search { Some(Pane::Search) } else if out.edit.is_some() { Some(Pane::DayEdit) } else if out.side_text.is_some() { Some(Pane::SideText) } else if out.focus { Some(Pane::Day) } else { None };
         Effect { focus, day_text: out.edit.or(out.side_text), edit_tag, ..Effect::default() }
@@ -2796,6 +2976,7 @@ impl Form {
     /// A key while the day view (or its panel, or one of their inputs) has the keyboard.
     /// Esc that no field of the window took (the keyboard was on none): what Esc means where the window is.
     pub fn escape(&mut self) -> Effect {
+        if self.cancel_entry_drag() { return Effect::default(); }
         if self.menu.is_some() || self.pane.side.is_some() { return self.close_menu(); }
         if self.browse.is_some() { return self.leave_browse(); }
         if !self.notepad_modal() && !self.entry_open && self.options.is_none() && self.search.is_empty() && self.pane.cursor.is_some() {
@@ -2858,7 +3039,7 @@ impl Form {
 
 
     /// The right button is marking a new entry.
-    pub fn marking(&self) -> bool { self.mark.is_some() }
+    pub fn marking(&self) -> bool { self.mark.is_some() || self.entry_drag.is_some() }
 
     /// Days opened in the calendar (tests).
     #[cfg(test)]
@@ -2948,7 +3129,18 @@ impl Form {
                 for entry in entries.iter().filter(|entry| entry.plan.is_none()) {
                     if self.mail_draft.as_ref().is_some_and(|(_, draft)| draft.calendar_uid.is_some() && draft.calendar_uid == entry.calendar_uid) { continue; }
                     if self.entry_open && self.editing.as_ref().is_some_and(|(_, original)| original.id == entry.id) { continue; }
-                    let mut item = Item::from_entry(*date, entry, self.color_of(entry.tag.as_deref()));
+                    // Dragged: shown where it would go, lit as the entry being made.
+                    let dragged = self.entry_drag.as_ref().filter(|drag| drag.moved && drag.id == entry.id);
+                    let mut item = match dragged {
+                        Some(drag) => {
+                            let clock = |minutes: u32| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+                            let moved = journal_core::storage::Entry { time: drag.target.1.map(clock), end: drag.target.2.map(clock), ..entry.clone() };
+                            let mut item = Item::from_entry(drag.target.0, &moved, self.color_of(entry.tag.as_deref()));
+                            item.fresh = true;
+                            item
+                        }
+                        None => Item::from_entry(*date, entry, self.color_of(entry.tag.as_deref())),
+                    };
                     item.icon = self.icon_of(entry.icon.as_deref(), entry.tag.as_deref()).to_string();
                     items.push(item);
                 }
@@ -3294,6 +3486,16 @@ impl Form {
         self.status = Some((text, error));
     }
 
+    /// The newer J-TerminaL is to be installed (the footer's key or the menu); once, while it is being loaded.
+    pub fn start_update(&mut self) -> Effect {
+        self.close_menu();
+        if self.update.is_none() || self.updating { return Effect::default(); }
+        self.updating = true;
+        let release = self.update.as_ref().map_or_else(String::new, |release| release.version.clone());
+        self.status = Some((format!("{} {release} …", crate::texts::settings::tr(crate::texts::update::LOADING, self.language)), false));
+        Effect { update: true, focus: Some(self.home_pane()), ..Effect::default() }
+    }
+
     pub fn toggle_app_menu(&mut self) -> Effect {
         if self.menu.as_ref().is_some_and(|menu| menu.app_menu) { return self.close_menu(); }
         self.close_menu();
@@ -3362,7 +3564,11 @@ impl Form {
                         .value(format!("{} {}", item.date, item.entry.time.as_deref().unwrap_or("")).trim_end().to_owned())
                 }));
             } else {
-                // New mails first (only when there are some); the accounts live in the settings.
+                // A newer J-TerminaL first, then new mails (only when there are some); the accounts live in the settings.
+                if let Some(release) = &self.update {
+                    let label = if self.updating { crate::texts::update::LOADING } else { crate::texts::update::action() };
+                    items.push(ActionItem::new(ActionId::Update, 0, "download", crate::texts::settings::tr(label, self.language)).value(release.version.clone()).on(true));
+                }
                 if !self.mail_proposals.is_empty() {
                     items.push(ActionItem::new(ActionId::MailInbox, 0, "mail", tr(mail::INBOX, self.language)).value(self.mail_proposals.len().to_string()));
                 }
@@ -3572,6 +3778,7 @@ impl Form {
             ActionId::Redo => Effect { focus: Some(self.home_pane()), ..self.undo_last(true) },
             ActionId::Settings => Effect { settings: true, focus: Some(self.home_pane()), ..Effect::default() },
             ActionId::Quit => Effect { quit: true, ..Effect::default() },
+            ActionId::Update => self.start_update(),
             ActionId::MailInbox | ActionId::MailBack => {
                 self.reload_mail_proposals();
                 let mail_inbox = id == ActionId::MailInbox;

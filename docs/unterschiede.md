@@ -20,7 +20,6 @@ Die Angaben zum Terminal stammen aus einer Stichwortsuche im Quellcode, nicht au
 - Abgelöste Panels (`DetachedPanel`) und Buch-Ansicht (`JournalBook`).
 
 ### Einzelne Funktionen
-- Einträge im Kalender per Drag verschieben (`useEntryDrag`). Die Roadmap des Terminals führt das als offen.
 - Kalender-Zwischenablage und -Auswahl: Kopieren und Einfügen von Einträgen (`calendarClipboard`, `calendarSelection`).
 - Tag-Verwaltung als eigene Einstellungsseite und Tag-Gruppen (`TagSettings`, `tagGroups`). Im Terminal gibt es Auswahl, Anlegen und Löschen.
 - Tag-Filter-Leiste (`TagFilter`). Im Terminal gibt es `\Tag` in der Suche.

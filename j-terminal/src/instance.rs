@@ -43,7 +43,8 @@ pub fn claim(socket: &str, on_message: impl Fn(Message) + Send + 'static) -> std
         stream.write_all(b"show\n")?;
         return Ok(Start::Another);
     }
-    let listener = ListenerOptions::new().name(name(socket)?).create_sync()?;
+    // Nobody answered: a socket file left by a crash (macOS, where the name is a file in /tmp) is taken over.
+    let listener = ListenerOptions::new().name(name(socket)?).try_overwrite(true).create_sync()?;
     std::thread::Builder::new().name("instance".into()).spawn(move || {
         for stream in listener.incoming().filter_map(Result::ok) {
             let mut line = String::new();

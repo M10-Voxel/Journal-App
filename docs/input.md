@@ -95,6 +95,14 @@ Große Stunden : Minuten. **←/→** wählt Stunden oder Minuten, **↑/↓** �
 
 Ein Fehler steht rot direkt am betroffenen Feld, darunter in einer Zeile erklärt. Ein fehlender Titel wird erst nach dem Versuch zu erstellen genannt.
 
+## Mit der Maus
+
+Alles im Formular geht auch mit der Maus, ohne zusätzliche Knöpfe:
+- Ein Klick auf ein Feld gibt ihm die Tastatur. **Tag, Symbol, Erinnerung** und **Planen** öffnen ihre Auswahl sofort, **Datum, Start, Ende** und **Wiederholung** mit einem zweiten Klick (beim ersten kann man dort tippen). Ein Klick auf das Feld mit offener Auswahl schließt sie, das Gewählte bleibt.
+- **Uhr:** Ein Klick auf Stunden oder Minuten wählt den Teil, das Mausrad darüber dreht ihn.
+- **Datum:** Bei offener Datumsauswahl übernimmt ein Klick in den Kalender den Tag, in den 24 Stunden auch die Uhrzeit.
+- Typ, Stern (Wichtig), Auswahllisten, Wiederholungssatz, Suchtreffer und Strg+K-Aktionen lassen sich anklicken.
+
 ## Weitere Tasten
 
 | Taste | Wirkung |
@@ -182,6 +190,7 @@ Unter der Suchleiste steht der gewählte Tag, standardmäßig **heute**. Die Ein
 | Alt+Shift+M | Verschobenen Eintrag auf den Tag vor der letzten Verschiebung zurückholen. Geht auf jeder Spur und auf dem Eintrag selbst, auch mehrmals nacheinander. |
 | Strg+Alt+Shift+M | Verschobenen Eintrag direkt auf den gezeigten Tag zurückholen. Alle späteren Stationen fallen weg. |
 | Alt+T | Auf einen oder mehrere Tage planen. Auf einer Spur zum Ziel springen. |
+| Alt+W | Wiederholung bearbeiten: Der Eintrag öffnet sich im Formular mit dem Wiederholungssatz. Enter speichert und führt zurück in die Tagesansicht, Esc verwirft. |
 | Alt+U / Alt+R / Alt+G / Alt+I / Alt+B | Uhrzeit / Erinnerung / Tag / Symbol / Beschreibung (im Seitenfenster) |
 | Alt+Shift+E / A / N | als Ereignis / Aufgabe / Notiz |
 | Alt+↑ / Alt+↓ | verschieben (innerhalb der Gruppe) |
@@ -197,11 +206,12 @@ Unter der Suchleiste steht der gewählte Tag, standardmäßig **heute**. Die Ein
 
 Ein Klick auf das Symbol eines Eintrags (oder Alt+Enter) öffnet links ein schmales Fenster. Das Hauptfenster bleibt dabei an seiner Stelle, es wird nach links breiter. Darin stehen die Einstellungen des Eintrags, je eine Zeile:
 - Status, Typ, Wichtig, Tag, Erinnerung, Symbol, Beschreibung
-- Uhrzeit, auf morgen, Planen, bei verschobenen Einträgen zurück verschieben, Löschen
+- Uhrzeit, auf morgen, Planen, Wiederholen …, bei verschobenen Einträgen zurück verschieben, Löschen
 - bei einer Spur: zum geplanten Tag, zurück verschieben, bei mehreren Stationen auch hierher zurückholen
 
 ↑/↓ wählt, ←/→ ändert Status/Typ/Wichtig, Enter oder ein Klick öffnet bzw. führt aus. Die Auswahl öffnet sich im selben Bereich:
 - **Planen** öffnet den Monat mit denselben Auswahlgesten wie im Formular. H springt zu heute. Enter plant auf die ausgewählten Tage oder direkt auf den Tag unter dem Cursor.
+- **Wiederholen …** (Alt+W) öffnet den Eintrag im Formular, direkt im Wiederholungssatz. Der Kalender rechts zeigt die Serie sofort. Enter speichert und führt zurück in die Tagesansicht, ohne Änderung nur zurück; Esc verwirft. Bei einer bestehenden Serie entsteht wie in der App eine neue Serie ab diesem Termin.
 - **Uhrzeit:** Uhr mit Beginn und, nur wenn gewünscht, Ende. ↑/↓ und das Mausrad ändern den Wert, ←/→ wechselt zwischen Stunden und Minuten, Ziffern tippen die Zeit. Für einen Zeitpunkt reicht `1430` und Enter. Tab, `-` oder ein Klick auf „Ende“ legt ein Ende an (zunächst eine Stunde später), z. B. `1430-1545`. Tab wechselt danach zwischen beiden. Ein Ende vor dem Beginn liegt am nächsten Tag. Entf entfernt am Ende nur das Ende, am Beginn die ganze Uhrzeit. Ändert sich der Beginn, bleibt die Dauer erhalten.
 - **Tag, Erinnerung:** Listen (beim Tag direkt per Ziffer 0–9).
 - **Symbol:** Raster mit Suche beim Tippen.
@@ -228,6 +238,8 @@ Rechts steht der Kalender als **Zeitgewebe**. Er ist endlos: Man kann beliebig w
 |---|---|
 | Linksklick auf einen Tag | Tag auf- oder zuklappen |
 | Linksklick auf einen Eintrag | Eintrag im Formular öffnen |
+| Eintrag mit links ziehen | verschieben: nach oben/unten auf einen anderen Tag, mit Uhrzeit nach links/rechts auf eine andere Zeit (Viertelstunden, die Dauer bleibt). In der Seitenspalte ändert sich nur der Tag. Während des Ziehens steht er hell am Ziel, Esc bricht ab, Strg+Z nimmt das Verschieben zurück. |
+| Linksklick, solange die Datumsauswahl offen ist | Tag übernehmen, in den 24 h auch die Uhrzeit |
 | Mittelklick auf einen Tag | diesen Tag links in der Tagesansicht zeigen |
 | Shift+Linksklick | alle Tage bis zum zuletzt geklickten aufklappen |
 | Rechtsklick in der Seitenspalte eines Tags | ganztägiger Eintrag an diesem Tag |

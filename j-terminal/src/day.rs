@@ -43,6 +43,9 @@ pub struct Out {
     pub changed: bool,
     /// A tag was made in the picker: the tag editor opens on it (its colour and icon).
     pub edit_tag: Option<String>,
+    /// The entry's repetition is to be edited (Alt+W): the form opens on it (the day it is stored on, its id) with the
+    /// sentence of its repetition, Enter saves and comes back.
+    pub repeat: Option<(NaiveDate, String)>,
 }
 
 /// What is written in place.
@@ -143,7 +146,7 @@ pub struct Side { pub entry: String, pub view: SideView, pub pick: usize }
 
 /// One action of an entry in the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Status, Kind, Priority, Tag, Time, Reminder, Icon, Description, Tomorrow, Plan, Jump, Back, BackHere, Delete }
+pub enum Action { Status, Kind, Priority, Tag, Time, Reminder, Icon, Description, Tomorrow, Plan, Repeat, Jump, Back, BackHere, Delete }
 
 /// What Strg+K offers on an activity: its note (when it has one), its tick, the timer (start, pause, stop) and its time
 /// taken back (the minutes typed and the time the timer put into the calendar).
@@ -591,6 +594,7 @@ impl DayPane {
             // On a trace Alt+T goes to where it went.
             (_, Some('t'), false) if entry.plan.is_some() => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
             (_, Some('t'), false) => self.open_plan(cx, &id),
+            (_, Some('w'), false) => self.open_repeat(cx, &id),
             (_, Some('u'), false) => self.open_side(cx, &id, clock_of(&entry)),
             (_, Some('g'), false) => { let _ = tags; self.open_side(cx, &id, SideView::Tags) }
             (_, Some('i'), false) => self.open_side(cx, &id, SideView::Icons),
@@ -1129,6 +1133,16 @@ impl DayPane {
         }
     }
 
+    /// Alt+W or „Wiederholen …“: the repetition is edited in the form's sentence (as the app's planner in its repeat
+    /// view), only for what can be planned.
+    fn open_repeat(&mut self, cx: &Ctx, id: &str) -> Out {
+        match Self::entry(cx, id) {
+            Some(entry) if ops::can_plan(&entry) => { self.side = None; Out { repeat: Some((Self::home(cx, id), entry.id)), ..Out::default() } }
+            Some(_) => { self.message = Some((day_texts(cx.language).cannot_plan.into(), true)); Out { focus: true, ..Out::default() } }
+            None => self.open_side(cx, id, SideView::Actions),
+        }
+    }
+
     fn open_plan(&mut self, cx: &Ctx, id: &str) -> Out {
         match Self::entry(cx, id) {
             Some(entry) if ops::can_plan(&entry) => self.open_side(cx, id, SideView::Plan { cursor: PlanCursor::new(repeat::shift(cx.date, 1)), picked: BTreeSet::new() }),
@@ -1153,7 +1167,7 @@ impl DayPane {
         list.extend([Action::Icon, Action::Description]);
         // When it is: the time right above the days it can go to.
         if entry.kind != "note" { list.push(Action::Time); }
-        if ops::can_plan(entry) { list.extend([Action::Tomorrow, Action::Plan]); }
+        if ops::can_plan(entry) { list.extend([Action::Tomorrow, Action::Plan, Action::Repeat]); }
         if entry.origin.is_some() { list.push(Action::Back); }
         list.push(Action::Delete);
         list
@@ -1180,6 +1194,10 @@ impl DayPane {
                 Action::Description => ("journal-details", dt.description, entry.description.lines().next().unwrap_or_default().to_string(), false),
                 Action::Tomorrow => ("journal-tomorrow", dt.tomorrow_action, String::new(), false),
                 Action::Plan => ("journal-plan-tomorrow", dt.plan, String::new(), false),
+                Action::Repeat => {
+                    let rule = entry.repeat.as_ref().and_then(|r| r.rule.clone()).and_then(|r| serde_json::from_value::<repeat::Rule>(r).ok());
+                    ("journal-repeat", dt.repeat, rule.as_ref().map(|rule| repeat::describe(rule, cx.language)).unwrap_or_default(), rule.is_some())
+                }
                 Action::Jump => ("journal-jump", dt.jump, String::new(), false),
                 Action::Back => ("journal-undo", dt.back, back(ops::Back::Step), false),
                 Action::BackHere => ("journal-undo", dt.back_here, back(ops::Back::Here), false),
@@ -1400,6 +1418,7 @@ impl DayPane {
             Action::Description => self.open_side(cx, &id, SideView::Description),
             Action::Tomorrow => { let r = self.change_entry(cx, &id, |day, _| ops::plan_tomorrow(day, &id)); let out = self.report(r); self.side = None; out }
             Action::Plan => self.open_plan(cx, &id),
+            Action::Repeat => self.open_repeat(cx, &id),
             Action::Jump => Out { go_to: entry.plan.as_ref().and_then(|plan| plan.targets.first()).and_then(|t| NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()), ..Out::default() },
             Action::Back => self.take_back(cx, &id, ops::Back::Step),
             Action::BackHere => self.take_back(cx, &id, ops::Back::Here),

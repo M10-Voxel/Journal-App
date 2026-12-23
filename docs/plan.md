@@ -10,7 +10,7 @@ Man soll überall eintragen und nachsehen können, ohne die App zu öffnen: Eint
 - **Dieselben Daten:** Es schreibt in dieselbe Datenbank (`journal.sqlite3` im Vault) wie die Haupt-App.
 - **Sparsam:** Es läuft im Hintergrund und wartet auf `Strg+Alt+Leertaste`. Es braucht dabei so wenig RAM wie möglich, Ziel unter 20 MB. Das Fenster ist nativ, ohne Webview.
 - **Ein Fenster für beide Wege:** In der Haupt-App öffnet `Strg+Leertaste` **dasselbe** Fenster. Die App schickt nur eine Nachricht, sie hat keine eigene Oberfläche dafür.
-- **Plattformen:** zuerst Windows. Der Aufbau (Rust, Slint, `global-hotkey`) läuft auch auf macOS und Linux. Unter Linux mit Wayland gibt es keine globalen Kürzel für Programme; dort startet man es über ein Systemkürzel.
+- **Plattformen:** Windows, Linux (x64) und macOS (Apple Silicon und Intel), siehe „Linux und macOS“ unten. Unter Linux mit Wayland gibt es keine globalen Kürzel für Programme; dort startet man es über ein Systemkürzel (ein zweiter Start zeigt das laufende Fenster).
 
 Was es leisten muss:
 - **Sehr clean:** keine Knöpfe, nichts Überflüssiges.
@@ -131,7 +131,40 @@ Inhalt und Rechnung sind die der App (`PeriodNotes.tsx` Bereiche `ratings` und `
 
 **Erinnerungen ohne Journal-App (23.11.2026):** J-TerminaL läuft per Autostart im Hintergrund und zeigt fällige Erinnerungen jetzt selbst, solange die Journal-App nicht läuft. `reminder.rs` fragt wie die App (`src-tauri/src/reminders.rs`) beim Start und kurz nach jeder vollen Minute `Store::due_reminders`. Der Kern trägt jede Erinnerung in `reminder_log` ein, deshalb kommt sie auch bei gemeinsamer Datenbank genau einmal. Verpasste Erinnerungen der letzten 14 Tage kommen beim nächsten Start. Läuft die Journal-App (ihre Single-Instance-Sperre `de.journal.local-sim`), hält sich J-TerminaL zurück. Bei einem Test-Journal (`--data`) prüft J-TerminaL immer. Die Anzeige sind kleine Karten unten rechts im Arbeitsbereich des Bildschirms mit der Maus (`ui/reminder.slint`): immer im Vordergrund, ohne Taskleisteneintrag, ohne Fokus (`WS_EX_NOACTIVATE`), mit dem Windows-Erinnerungston. Höchstens drei neue Karten auf einmal, der Rest als Hinweis „Noch n weitere …“, höchstens vier sichtbar. Bedienung nur mit der Maus, ohne Buttons, nur klickbare Wörter: Titel öffnet J-TerminaL auf dem Tag, „Erledigt“ (nur Aufgaben, `change_linked`), „10 Min. später“ (`snooze_reminder`; das Mausrad darüber ändert die Minuten in 1er-Schritten, 1 bis 1440), „Ausblenden“. Texte in `texts::reminder_texts`, Maße in `Theme.reminder-*`.
 
-**Bereits vorgemerkt und weiterhin offen:** Einträge direkt im Kalender verschieben, Haupt-App-Kürzel und eigener Release-Ablauf. Diese Punkte werden durch die Tagesansicht nicht ersetzt.
+**Einträge im Kalender ziehen (23.12.2026):** Ein Linksdruck auf einen Eintrag im Kalender hält ihn (`Form::grab_entry`). Nach 4 px Bewegung wird gezogen: nach oben/unten auf einen anderen Tag (`calendar::day_at`), mit Uhrzeit in den 24 h nach links/rechts um die gezogenen Minuten, gerundet auf Viertelstunden; die Dauer bleibt, ein Ende über Mitternacht bleibt erhalten. In der Seitenspalte ändert sich nur der Tag. `calendar_items` zeigt ihn währenddessen hell (`fresh`) am Ziel. Beim Loslassen speichert `Store::move_calendar_entry` aus dem gemeinsamen Kern, wie der Kalender der App (`onMove`): gleiche ID, Tags und Verknüpfungen, Planungsziele folgen, ein Schritt in der Historie (Strg+Z). Loslassen ohne Bewegung öffnet den Eintrag wie bisher, Esc bricht ab. Spuren (geplante Einträge) und Mail-Vorschläge werden nicht gezogen.
+
+**Wiederholung aus der Tagesansicht (23.12.2026):** „Wiederholen …“ (Alt+W wie in der App, Kürzel `day-repeat`) steht bei allem, was sich planen lässt (`can_plan`). Statt eines zweiten Editors im Seitenfenster öffnet es den Eintrag im Formular direkt im Wiederholungssatz (`Form::edit_repeat`), so gelten dieselben Regeln, die Kalendervorschau und das Speichern über `save_planned_or_edited`. Enter speichert und führt zurück in die Tagesansicht (`finish_repeat`), ohne Änderung nur zurück; Esc verwirft.
+
+**Maus im Formular (23.12.2026):** `Form::click_field` öffnet die Auswahl von Tag, Symbol, Erinnerung und Planen mit dem ersten Klick, von Datum, Start, Ende und Wiederholung mit dem zweiten (dort wird auch getippt). Die Uhr nimmt Klicks und das Mausrad (`clock_mouse`), bei offener Datumsauswahl übernimmt ein Linksklick in den Kalender Tag und Uhrzeit.
+
+**Updates (23.12.2026):** `update.rs` fragt kurz nach dem Start und dann alle 6 Stunden `api.github.com/repos/M10-Voxel/Journal-App/releases` und nimmt das neueste veröffentlichte `j-terminal-v*` über der eigenen Version (nur Release-Builds, oder mit `J_TERMINAL_UPDATE_CHECK`). Eine neuere Version zeigt unten links eine Taste „Update x.y.z“ (Theme `update-*`) und oben im Menü „Update installieren und neu starten“. Die installierte EXE (Pfad wie in `App Paths`) lädt das Setup nach `%TEMP%\j-terminal-update`, startet es mit `/S /RUN` und beendet sich; das Setup wartet still bis zu 30 s auf die freie Datei und startet danach die neue Version. Die portable EXE öffnet die Release-Seite. F1 → Allgemein → Updates → „Nach Updates suchen“ (`update-check`, Standard an).
+
+### Linux und macOS (23.12.2026)
+
+Die Journal-App läuft nur unter Windows. Unter Linux und macOS läuft J-TerminaL deshalb immer allein. Windows-Eigenes ist mit `cfg(windows)` abgegrenzt, die anderen Systeme haben eigene Wege:
+
+| Teil | Windows | Linux | macOS |
+|---|---|---|---|
+| Erinnerungen (`reminder.rs`) | eigene Karten unten rechts | Systembenachrichtigung über D-Bus (`notify-rust`, zbus): Öffnen (Klick), Erledigt, 10 Min. später; kritisch, bleibt bis zur Antwort | Mitteilungszentrale (`notify-rust` → NSUserNotification); Klick öffnet, Aktionen im Auswahlknopf |
+| Autostart (`autostart.rs`) | `HKCU\…\Run` | `~/.config/autostart/j-terminal.desktop` | `~/Library/LaunchAgents/de.journal.jterminal.plist` |
+| Drive-Zugang (`drive/secrets.rs`) | DPAPI, dieselben Dateien wie die App | AES-256-GCM (ring), Schlüssel im Secret Service (`keyring`) | ebenso, Schlüssel in der Keychain; Anmeldung je Gerät |
+| Zwischenablage | Win32 | `arboard` (X11, Wayland) | `arboard` |
+| Bild wählen (`rfd`) | nativer Dialog | Desktop-Portal | nativer Dialog |
+| Fenster | eigener Rahmen, Acryl, gerundet | ohne Rahmen, deckend | ohne Rahmen, deckend; kein Dock-Symbol (`LSUIElement`) |
+| Update | Setup still installieren, neu starten | `…-linux-x64.tar.gz` im Browser laden | `…-macos-<arch>.zip` im Browser laden |
+| Einzelinstanz | Named Pipe | abstrakter Socket | Socket-Datei, eine nach Absturz liegengebliebene wird übernommen |
+
+- **Fokus:** Das Fenster blendet sich bei Fokusverlust nur aus, wenn es seit dem Zeigen den Fokus hatte. X11 meldet beim ersten Zeigen einen Verlust vor dem ersten Fokus. Wayland gibt den Fokus unter Umständen gar nicht ab. In beiden Fällen verschwand das Fenster sofort.
+- **Tests:** Tests rühren den Schlüsselbund nie an (fester Testschlüssel). Unter Linux in Docker (`rust:1`) laufen alle Tests grün.
+  - Von Hand geprüft mit Xvfb, Openbox und dunst: Das Fenster zeichnet richtig, ein zweiter Start zeigt es.
+  - Eine fällige Aufgabe aus einem Testjournal (`reminder_fixture`, ignoriert) kommt als Benachrichtigung. „Erledigt“ hakt sie in der Datenbank ab.
+  - macOS ist nur über den Release-Workflow (macos-latest) gebaut und getestet, nicht von Hand.
+- **Offen unter Linux/macOS:**
+  - Der Bildschirm unter der Maus wird nicht ermittelt, das Fenster öffnet auf dem ersten Bildschirm.
+  - Die Kürzelhinweise sagen „Strg“, auch wo auf dem Mac die Befehlstaste gemeint ist.
+  - Der Stift auf der Pinnwand (Windows Pointer API) fehlt.
+
+**Weiterhin offen:** das Kürzel in der Haupt-App (`Strg+Leertaste`, Branch `Windows`).
 
 **Bei der Umsetzung prüfen:** Hover mit und ohne Beschreibung, schmale Einträge und Fensterränder; gleiche Aktionen per Maus und Tastatur; Wechsel heute/anderer Tag ohne falsch zugeordnete Bewertungen; separaten Aufruf des Notizblocks und Zuordnung des Zettels zur Tagespinnwand; Speichern von Zetteln, Anhängen und Skalen sowie Start/Stop/Nachtragen von Aktivitäten gegen Test-Datenbanken. Gestaltung bleibt im Theme, Texte deutsch/englisch, vorhandene Rust-/Slint-Bausteine bevorzugen und RAM-/Startzeitziele beibehalten.
 

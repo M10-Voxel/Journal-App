@@ -125,7 +125,7 @@ fn the_panel_at_the_left_sets_tag_time_reminder_icon_description_and_plans_on_a_
     let side = t.side().unwrap();
     assert_eq!((side.kind, side.title.as_str()), (0, "Bericht"));
     let labels: Vec<_> = side.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["Status", "Typ", "Wichtig", "Tag", "Erinnerung", "Symbol", "Beschreibung", "Uhrzeit", "Auf morgen", "Planen", "Löschen"]);
+    assert_eq!(labels, ["Status", "Typ", "Wichtig", "Tag", "Erinnerung", "Symbol", "Beschreibung", "Uhrzeit", "Auf morgen", "Planen", "Wiederholen …", "Löschen"]);
     // The tag: Enter on its line, ↓ to "Arbeit", Enter.
     for _ in 0..3 { t.press(K::Down); }
     t.press(K::Enter);

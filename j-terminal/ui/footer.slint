@@ -68,6 +68,12 @@ export component Footer inherits Rectangle {
     in property <image> error-icon;
     callback action(int);
     callback menu();
+    // A newer J-TerminaL (empty: none): a key of its own beside the menu; a click installs it and restarts.
+    in property <string> update-label;
+    in property <string> update-tip;
+    in property <bool> update-busy;
+    in property <image> update-icon;
+    callback update();
     // A message that went well fades after a while; an error stays until something else is shown.
     private property <bool> toast-hidden;
     changed toast => { root.toast-hidden = false; fade.running = root.toast != "" && !root.toast-is-error; }
@@ -127,6 +133,20 @@ export component Footer inherits Rectangle {
                     }
                 }
                 menu-touch := TouchArea { mouse-cursor: MouseCursor.default; clicked => { root.menu(); } }
+            }
+            if root.update-label != "": Rectangle {
+                width: Theme.pixel-up(update-row.preferred-width); height: Theme.footer-hint-height; y: (parent.height - self.height) / 2;
+                border-radius: Theme.block-radius;
+                background: update-touch.has-hover && !root.update-busy ? Theme.update-fill-hover : Theme.update-fill; animate background { duration: Theme.hover-time; }
+                opacity: root.update-busy ? 0.6 : 1;
+                accessible-role: button; accessible-label: root.update-tip;
+                accessible-action-default => { root.update(); }
+                update-row := HorizontalLayout {
+                    padding-left: Theme.update-pad; padding-right: Theme.update-pad; spacing: Theme.footer-gap;
+                    Image { width: Theme.footer-icon-size; height: self.width; y: (parent.height - self.height) / 2; source: root.update-icon; colorize: Theme.update-ink; }
+                    Text { text: root.update-label; font-family: Theme.nebula ? Theme.write-font : Theme.ui-font; color: Theme.update-ink; font-size: Theme.footer-size; font-weight: Theme.weight-medium; vertical-alignment: center; }
+                }
+                update-touch := TouchArea { mouse-cursor: root.update-busy ? MouseCursor.progress : MouseCursor.pointer; clicked => { if !root.update-busy { root.update(); } } }
             }
             if root.showing-toast: Image {
                 width: Theme.footer-icon-size; height: Theme.footer-icon-size; y: (parent.height - self.height) / 2;

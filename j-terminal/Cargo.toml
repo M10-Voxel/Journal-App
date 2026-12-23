@@ -1,6 +1,6 @@
 [package]
 name = "j-terminal"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Schnelles Eintragen und Nachsehen im Journal, nur per Tastatur."
 license = "MIT"
@@ -33,11 +33,21 @@ avif-parse = "2.1"
 ureq = "3"
 # Drive sync: AES-GCM and SHA-256 as the app's WebCrypto (already part of the TLS stack through rustls).
 ring = "0.17"
+# The image dialog of the notepad (native on Windows and macOS, the desktop portal on Linux).
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-rfd = { version = "0.17", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_Audio", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading","Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Linux and macOS: the Drive sign-in sealed under a key in the system keychain; the clipboard for the device key.
+[target.'cfg(not(windows))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "async-secret-service", "async-io", "crypto-rust"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+
+# Reminders as system notifications: the desktop's notification service over D-Bus (Linux), the Notification Center
+# (macOS).
+notify-rust = "4"
 
 [build-dependencies]
 slint-build = "1.19"

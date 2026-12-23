@@ -1,4 +1,4 @@
-name: J-TerminaL Windows release
+name: J-TerminaL release
 on:
   push:
     tags: ['j-terminal-v*']
@@ -8,7 +8,7 @@ on:
         description: Optional Windows commit SHA for testing a different journal-core
         required: false
       publish:
-        description: Publish the tested installer and portable EXE
+        description: Publish the tested Windows, Linux and macOS packages
         type: boolean
         default: false
 
@@ -99,16 +99,111 @@ jobs:
         with:
           name: j-terminal-windows
           path: terminal/j-terminal/dist/*.exe
+  # Linux x64: a tar.gz with the program, its menu entry and install.sh. Built on the oldest supported Ubuntu, so it
+  # runs on older glibc as well. Uses the data core the Windows job checked.
+  linux:
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: terminal
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.package.outputs.core }}
+          path: Journal-App
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config nasm libssl-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev xvfb dbus-x11
+      - name: Test and build
+        working-directory: terminal/j-terminal
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+      - name: Package and start once
+        working-directory: terminal/j-terminal
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          name="J-TerminaL-$VERSION-linux-x64"
+          mkdir -p "dist/$name"
+          install -m 755 target/release/j-terminal "dist/$name/j-terminal"
+          install -m 755 installer/linux/install.sh "dist/$name/install.sh"
+          install -m 644 installer/linux/j-terminal.desktop "dist/$name/j-terminal.desktop"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          vault="$RUNNER_TEMP/standalone-smoke"
+          xvfb-run -a dbus-run-session -- "dist/$name/j-terminal" --background --data "$vault" &
+          for n in $(seq 1 100); do [ -f "$vault/journal.sqlite3" ] && break; sleep 0.1; done
+          pkill -x j-terminal || true
+          [ -f "$vault/journal.sqlite3" ] || { echo 'Journal missing'; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: j-terminal-linux
+          path: terminal/j-terminal/dist/*.tar.gz
+  # macOS: a zipped J-TerminaL.app each for Apple silicon and Intel (built on the same runner). Not notarised, only
+  # signed ad hoc: the first start needs "Öffnen" from the context menu (or System Settings → Privacy & Security).
+  macos:
+    needs: package
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, arch: arm64, native: true }
+          - { target: x86_64-apple-darwin, arch: x64, native: false }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: terminal
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.package.outputs.core }}
+          path: Journal-App
+      - name: Install build tools
+        run: |
+          brew install nasm
+          rustup target add ${{ matrix.target }}
+      - name: Test
+        if: matrix.native
+        working-directory: terminal/j-terminal
+        run: cargo test --locked
+      - name: Build
+        working-directory: terminal/j-terminal
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Bundle and start once
+        working-directory: terminal/j-terminal
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          app=dist/J-TerminaL.app
+          mkdir -p "$app/Contents/MacOS"
+          install -m 755 target/${{ matrix.target }}/release/j-terminal "$app/Contents/MacOS/j-terminal"
+          sed "s/@VERSION@/$VERSION/g" installer/macos/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --force --deep --sign - "$app"
+          if ${{ matrix.native }}; then
+            vault="$RUNNER_TEMP/standalone-smoke"
+            "$app/Contents/MacOS/j-terminal" --background --data "$vault" &
+            for n in $(seq 1 100); do [ -f "$vault/journal.sqlite3" ] && break; sleep 0.1; done
+            pkill -x j-terminal || true
+            [ -f "$vault/journal.sqlite3" ] || { echo 'Journal missing'; exit 1; }
+          fi
+          ditto -c -k --keepParent "$app" "dist/J-TerminaL-$VERSION-macos-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: j-terminal-macos-${{ matrix.arch }}
+          path: terminal/j-terminal/dist/*.zip
   publish:
     if: inputs.publish || github.event_name == 'push'
-    needs: package
+    needs: [package, linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: j-terminal-windows
+          pattern: j-terminal-*
+          merge-multiple: true
           path: dist
       - name: Publish independent terminal release
         env:
@@ -116,6 +211,6 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
           CORE: ${{ needs.package.outputs.core }}
         run: |
-          gh release create "j-terminal-v$VERSION" dist/*.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "J-TerminaL $VERSION" --notes "Windows x64 · Benutzer-Setup und portable EXE. Datenkern: $CORE.
+          gh release create "j-terminal-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "J-TerminaL $VERSION" --notes "Windows x64 · Benutzer-Setup und portable EXE. Linux x64 · tar.gz, darin install.sh. macOS · J-TerminaL.app für Apple Silicon (arm64) und Intel (x64), nicht notarisiert: beim ersten Start per Rechtsklick → Öffnen. Datenkern: $CORE.
 
           [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)"

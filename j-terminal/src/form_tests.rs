@@ -767,7 +767,9 @@ fn mouse_hour_ranges_keep_their_presentation_after_saving_but_typed_ranges_keep_
     assert_eq!(saved.blocks.len(), 3);
     assert!(saved.lanes.is_empty());
     let later = saved.blocks.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    let opened = t.form.cal_mouse(0, 0, later.x + later.w / 2.0, later.y + later.h / 2.0, false);
+    // Pressed it is held (it could be dragged); let go without moving it opens.
+    assert_eq!(t.form.cal_mouse(0, 0, later.x + later.w / 2.0, later.y + later.h / 2.0, false).focus, None);
+    let opened = t.form.cal_mouse(0, 2, later.x + later.w / 2.0, later.y + later.h / 2.0, false);
     assert_eq!(opened.focus, Some(Pane::Entry));
     let (date, entry) = t.form.editing.as_ref().unwrap();
     assert_eq!((*date, entry.text.as_str()), (d("2026-11-18"), "Projekt"));
@@ -1966,4 +1968,136 @@ fn the_footer_menu_has_no_mail_accounts_and_quit_is_marked_as_closing() {
     assert_eq!(ids, [crate::actions::Id::Settings, crate::actions::Id::Quit], "The accounts live in the settings; no mails, no inbox.");
     assert!(items[1].danger, "Quit closes the app: it lights up red.");
     assert!(!items[0].danger);
+}
+
+#[test]
+fn a_newer_version_is_first_in_the_footer_menu_and_installs_once() {
+    let mut t = test();
+    t.form.update = Some(crate::update::Release { version: "9.0.0".into(), setup: Some("https://example.test/setup".into()), page: "https://example.test".into() });
+    t.form.toggle_app_menu();
+    let items = t.form.menu_view().unwrap().items;
+    assert_eq!(items[0].id, crate::actions::Id::Update);
+    assert_eq!((items[0].label.as_str(), items[0].value.as_str()), (crate::texts::update::action()[0], "9.0.0"));
+    let effect = t.form.menu_choose(0);
+    assert!(effect.update && !effect.quit, "Quitting waits until the setup is loaded.");
+    assert!(t.form.updating && t.form.menu.is_none());
+    assert!(!t.form.start_update().update, "Once: a second click while it loads does nothing.");
+    t.form.toggle_app_menu();
+    assert_eq!(t.form.menu_view().unwrap().items[0].label, "Update wird geladen");
+}
+
+#[test]
+fn alt_w_in_the_day_view_edits_the_repetition_and_comes_back() {
+    let mut t = test();
+    type_in(&mut t.form, "Lauf");
+    t.form.key(Key::Enter, CTRL);
+    assert!(!t.form.entry_shown());
+    let id = day(&t, "2026-11-18")[0].id.clone();
+    // Its actions offer it, with the shortcut of the app.
+    let (_, lines) = t.form.with_pane(|pane, cx| pane.entry_actions(cx, &id)).unwrap();
+    let line = lines.iter().find(|line| line.action == day_pane::Action::Repeat).expect("Wiederholen …");
+    assert_eq!((line.label.as_str(), line.on), ("Wiederholen …", false));
+    assert_eq!(crate::actions::Id::Entry(day_pane::Action::Repeat).binding(), Some("day-repeat"));
+
+    // Opened: the form on the entry, in the sentence of its repetition.
+    let effect = t.form.run(ActionId::Entry(day_pane::Action::Repeat), Some(id.clone()));
+    assert_eq!(effect.focus, Some(Pane::Entry));
+    assert!(t.form.entry_shown() && t.form.editing_entry());
+    assert!(matches!(t.form.view().panel, Panel::Repeat(_)));
+    // Daily (the first rhythm), Enter: saved, and back in the day view.
+    t.form.key(Key::Space, NONE);
+    let effect = t.form.key(Key::Enter, NONE);
+    assert_eq!(effect.focus, Some(Pane::Day));
+    assert!(!t.form.entry_shown());
+    assert_eq!(day(&t, "2026-11-19")[0].text, "Lauf", "The series reaches the next day.");
+    let (_, lines) = t.form.with_pane(|pane, cx| pane.entry_actions(cx, &id)).unwrap();
+    let line = lines.iter().find(|line| line.action == day_pane::Action::Repeat).unwrap();
+    assert!(line.on && line.value == "Täglich", "{}", line.value);
+
+    // Esc goes back without a change; Enter without a change only goes back.
+    t.form.run(ActionId::Entry(day_pane::Action::Repeat), Some(id.clone()));
+    t.form.key(Key::Right, NONE);
+    t.form.key(Key::Space, NONE);
+    let effect = t.form.key(Key::Escape, NONE);
+    assert_eq!(effect.focus, Some(Pane::Day));
+    assert!(!t.form.entry_shown());
+    assert!(day(&t, "2026-11-18")[0].repeat.as_ref().unwrap().rule.as_ref().is_some_and(|rule| rule["unit"] == "day"));
+    t.form.run(ActionId::Entry(day_pane::Action::Repeat), Some(id));
+    assert_eq!(t.form.key(Key::Enter, NONE).focus, Some(Pane::Day));
+    assert!(!t.form.entry_shown());
+}
+
+#[test]
+fn an_entry_dragged_in_the_calendar_moves_to_the_day_and_time_it_is_let_go_at() {
+    let mut t = test();
+    type_in(&mut t.form, "Zahnarzt 18.11. 10-11");
+    t.form.key(Key::Enter, CTRL);
+    let layout = t.form.view().calendar.layout;
+    let m = t.form.shown_metrics;
+    let row_y = |layout: &crate::calendar::Layout, day: &str| { let row = layout.rows.iter().find(|row| row.date == d(day)).unwrap(); row.y + row.h / 2.0 };
+    let block = layout.blocks.iter().find(|b| (b.y..b.y + b.h).contains(&row_y(&layout, "2026-11-18"))).expect("its block").clone();
+    let (x, y) = (block.x + block.w / 2.0, block.y + block.h / 2.0);
+    let grabbed = m.minute_at(x);
+    // Two days down and two hours to the right; on the way it is shown there, lit.
+    t.form.cal_mouse(0, 0, x, y, false);
+    assert!(t.form.marking(), "Moving the pointer reaches the form while it is held.");
+    let to_x = m.x_of(grabbed as f32 + 120.0);
+    let to_y = row_y(&layout, "2026-11-20");
+    t.form.cal_mouse(1, 1, to_x, to_y, false);
+    assert!(t.form.view().calendar.layout.blocks.iter().any(|b| b.fresh), "The preview where it goes.");
+    assert_eq!(day(&t, "2026-11-18").len(), 1, "Nothing written before letting go.");
+    let effect = t.form.cal_mouse(0, 2, to_x, to_y, false);
+    assert_eq!(effect.focus, None, "Moved, not opened.");
+    assert!(day(&t, "2026-11-18").is_empty());
+    let moved = &day(&t, "2026-11-20")[0];
+    assert_eq!((moved.text.as_str(), moved.time.as_deref(), moved.end.as_deref()), ("Zahnarzt", Some("12:00"), Some("13:00")));
+    assert!(t.form.view().status.as_ref().is_some_and(|(text, error)| !error && text.starts_with("Verschoben auf")));
+
+    // Esc while dragging: it stays.
+    let layout = t.form.view().calendar.layout;
+    let block = layout.blocks.iter().find(|b| (b.y..b.y + b.h).contains(&row_y(&layout, "2026-11-20"))).unwrap().clone();
+    t.form.cal_mouse(0, 0, block.x + 2.0, block.y + 2.0, false);
+    t.form.cal_mouse(1, 1, block.x + 2.0, row_y(&layout, "2026-11-22"), false);
+    t.form.escape();
+    assert!(!t.form.marking());
+    t.form.cal_mouse(0, 2, block.x + 2.0, row_y(&layout, "2026-11-22"), false);
+    assert_eq!(day(&t, "2026-11-20").len(), 1);
+
+    // Strg+Z takes the move back (one step of the shared history).
+    t.form.key(Key::Undo, NONE);
+    assert_eq!(day(&t, "2026-11-18")[0].time.as_deref(), Some("10:00"));
+}
+
+#[test]
+fn the_mouse_opens_choices_turns_the_clock_and_picks_the_date_in_the_calendar() {
+    let mut t = test();
+    type_in(&mut t.form, "Termin");
+    // A pure choice opens with the first click; a click on it again closes it.
+    t.form.click_field(Field::Tag.index());
+    assert!(matches!(t.form.view().panel, Panel::Tags(_)));
+    t.form.click_field(Field::Tag.index());
+    assert!(matches!(t.form.view().panel, Panel::None));
+    // A field that is also typed into: the first click gives it the keyboard, the second opens the clock.
+    t.form.click_field(Field::Start.index());
+    assert_eq!((t.form.field(), matches!(t.form.view().panel, Panel::None)), (Field::Start, true));
+    t.form.click_field(Field::Start.index());
+    assert!(matches!(t.form.view().panel, Panel::Clock { .. }));
+    let start = t.form.v.start.unwrap();
+    // The wheel over the minutes: two minutes later; a click on the hours gives them the arrows.
+    t.form.clock_mouse(true, 2);
+    assert_eq!(t.form.v.start, Some(start / 60 * 60 + (start % 60 + 2) % 60));
+    t.form.clock_mouse(false, -1);
+    assert!(matches!(t.form.view().panel, Panel::Clock { on_minutes: false, .. }));
+    assert_eq!(t.form.v.start.unwrap() / 60, (start / 60 + 23) % 24);
+    // The date: twice, then a click in the calendar's hours takes day and time.
+    t.form.click_field(Field::Day.index());
+    t.form.click_field(Field::Day.index());
+    assert!(matches!(t.form.view().panel, Panel::Calendar { .. }));
+    let layout = t.form.view().calendar.layout;
+    let m = t.form.shown_metrics;
+    let row = layout.rows.iter().find(|row| row.date == d("2026-11-20")).unwrap();
+    let effect = t.form.cal_mouse(0, 0, m.x_of(14.0 * 60.0 + 5.0), row.y + row.h - 2.0, false);
+    assert_eq!(effect.focus, Some(Pane::Entry));
+    assert!(matches!(t.form.view().panel, Panel::None));
+    assert_eq!((t.form.v.days.iter().next().copied(), t.form.v.start), (Some(d("2026-11-20")), Some(14 * 60)));
 }

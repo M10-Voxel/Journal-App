@@ -74,6 +74,7 @@ const GROUPS: &[Group] = &[
         binding!("day-back", ENTRY_ACTIONS, "Alt+Shift+M", "Verschobenen Eintrag auf den vorherigen Tag zurückholen", "Move an entry back to the day before its last move"),
         binding!("day-back-here", ENTRY_ACTIONS, "Ctrl+Alt+Shift+M", "Verschobenen Eintrag auf den gezeigten Tag zurückholen", "Bring a moved entry back to the day shown"),
         binding!("day-plan", ENTRY_ACTIONS, "Alt+T", "Eintrag planen", "Schedule entry"),
+        binding!("day-repeat", ENTRY_ACTIONS, "Alt+W", "Wiederholung bearbeiten", "Edit repetition"),
         binding!("day-time", ENTRY_ACTIONS, "Alt+U", "Uhrzeit bearbeiten", "Edit time"),
         binding!("day-reminder", ENTRY_ACTIONS, "Alt+R", "Erinnerung bearbeiten", "Edit reminder"),
         binding!("day-tag", ENTRY_ACTIONS, "Alt+G", "Tag zuweisen", "Assign a tag"),
