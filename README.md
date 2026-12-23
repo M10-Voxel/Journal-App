@@ -16,7 +16,7 @@ Ist das globale Kürzel belegt, zeigt das Terminal das verfügbare Ersatzkürzel
 
 ## Installation unter Linux (x64)
 
-Lade `J-TerminaL-<Version>-linux-x64.tar.gz` aus dem [Terminal-Release](https://github.com/M10-Voxel/Journal-App/releases?q=j-terminal), entpacke es und starte `./install.sh`. Das Programm landet in `~/.local/bin`, dazu ein Eintrag im Anwendungsmenü. J-TerminaL startet dann im Hintergrund und ab jetzt mit der Anmeldung (`~/.config/autostart`). Die Datenbank liegt unter `~/.local/share/de.journal.local`. Entfernen mit `./install.sh --remove`, dein Journal bleibt erhalten.
+Lade `J-TerminaL-<Version>-linux-x64.tar.gz` aus dem [Terminal-Release](https://github.com/M10-Voxel/Journal-App/releases?q=j-terminal), entpacke es und starte `./install.sh`. Das Programm landet in `~/.local/bin`, dazu ein Eintrag im Anwendungsmenü. J-TerminaL startet dann im Hintergrund und ab jetzt mit der Anmeldung (`~/.config/autostart`). Die Datenbank liegt unter `~/.local/share/de.journal.local`. Entfernen mit `./install.sh --remove`, dein Journal bleibt erhalten. Benötigt werden die üblichen Desktop-Bibliotheken (`libxkbcommon-x11`, X11, fontconfig, OpenSSL 3); `install.sh` nennt fehlende.
 
 - **Kürzel:** `Strg+Alt+Leertaste` funktioniert unter X11. Wayland erlaubt Programmen keine globalen Kürzel. Lege dort in den Systemeinstellungen ein eigenes Tastenkürzel auf `~/.local/bin/j-terminal`. Ein zweiter Start zeigt das laufende Fenster.
 - **Erinnerungen** kommen als Systembenachrichtigung mit „Erledigt“ und „10 Min. später“. Ein Klick öffnet den Tag.

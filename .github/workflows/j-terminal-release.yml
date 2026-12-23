@@ -116,6 +116,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq pkg-config nasm libssl-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev xvfb dbus-x11
+          # Loaded at run time by winit (X11 and its keyboard), so not pulled in by the -dev packages above.
+          sudo apt-get install -y -qq libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6
       - name: Test and build
         working-directory: terminal/j-terminal
         run: |
